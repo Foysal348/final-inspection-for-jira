@@ -3,6 +3,7 @@ import { loadState, isFixTicket } from './store.js';
 
 export async function validate({ issue }) {
   try {
+    if (!issue?.id) return { result: true };
     const state = await loadState(issue.id);
     const { allow, reason } = gateDecision(state);
     // A fix ticket passes only while it has no inspection of its own.

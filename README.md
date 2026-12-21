@@ -23,7 +23,7 @@ Works for any goods: garments, ceramics, electronics, furniture. The demo data u
 
 ## How it is built
 
-- **Forge modules:** `jira:issuePanel` (Custom UI), `jira:workflowValidator`, `jira:adminPage`, `rovo:agent` with two `action`s.
+- **Forge modules:** `jira:issuePanel` (Custom UI), `jira:workflowValidator`, `jira:adminPage`, `rovo:agent` with three `action`s.
 - **Storage:** Forge Key-Value Store. Inspection data never leaves Atlassian; the app makes no external calls.
 - **Permissions:** `storage:app`, `read:jira-work`, `write:jira-work` (fix tickets), `manage:jira-configuration` (only to add the gate from the setup page). Jira calls run as the current user, so people only see and change what Jira already lets them.
 - **Logic** lives in plain, tested JavaScript (`src/core/`). The AQL table, sampling, verdict and seals have unit tests (`npm test`).

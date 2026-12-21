@@ -6,10 +6,10 @@ const photoKey = (issueId, photoId) => `photo:${issueId}:${photoId}`;
 const hashKey = (sha256) => `photohash:${sha256}`;
 
 export const loadState = async (issueId) => (await kvs.get(stateKey(issueId))) ?? emptyState();
-// A stored value may hold 240 KiB; refuse clearly before Forge refuses vaguely.
-const MAX_STATE_CHARS = 200_000;
+// A stored value may hold 240 KiB UTF-8; refuse clearly before Forge refuses vaguely.
+const MAX_STATE_BYTES = 200_000;
 function fits(state) {
-  if (JSON.stringify(state).length > MAX_STATE_CHARS) throw new RuleError('This inspection record is full. Remove some defects or close the inspection.');
+  if (Buffer.byteLength(JSON.stringify(state), 'utf8') > MAX_STATE_BYTES) throw new RuleError('This inspection record is full. Remove some defects or close the inspection.');
   return state;
 }
 export const saveState = (issueId, state) => kvs.set(stateKey(issueId), fits(state));
@@ -27,10 +27,22 @@ export async function claimRevision(issueId, rev) {
 export const releaseRevision = (issueId, rev) => kvs.delete(revKey(issueId, rev)).catch(() => {});
 export const loadPhoto = (issueId, photoId) => kvs.get(photoKey(issueId, photoId));
 export const photoUsedOn = (sha256) => kvs.get(hashKey(sha256));
+export async function claimPhotoHash(sha256, issueId) {
+  try {
+    await kvs.set(hashKey(sha256), String(issueId), { keyPolicy: 'FAIL_IF_EXISTS' });
+    return { claimed: true, owner: String(issueId) };
+  } catch (e) {
+    const owner = await kvs.get(hashKey(sha256));
+    if (owner !== undefined) return { claimed: false, owner: String(owner) };
+    throw e;
+  }
+}
+export const releasePhotoHash = (sha256) => kvs.delete(hashKey(sha256)).catch(() => {});
 
 // Fix tickets can share the shipment's workflow, so the gate must recognise them.
 const fixKey = (issueId) => `fixticket:${issueId}`;
 export const isFixTicket = async (issueId) => (await kvs.get(fixKey(issueId))) !== undefined;
+export const markFixTicket = (fixIssueId, issueId) => kvs.set(fixKey(fixIssueId), String(issueId));
 export const saveFixTicket = (issueId, state, fixIssueId) => kvs.transact()
   .set(stateKey(issueId), fits(state))
   .set(fixKey(fixIssueId), String(issueId))
@@ -54,5 +66,5 @@ export async function allShipments(max = 500) {
     found.push(...page.results.map(({ key, value }) => ({ issueId: key.slice('shipment:'.length), state: value })));
     cursor = page.nextCursor;
   } while (cursor && found.length < max);
-  return found;
+  return { items: found.slice(0, max), hasMore: Boolean(cursor) || found.length > max };
 }

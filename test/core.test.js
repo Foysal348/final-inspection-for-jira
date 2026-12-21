@@ -50,6 +50,15 @@ test('the demo order: 3,000 pieces', () => {
   assert.equal(plan.limits.minor.accept, 10);
 });
 
+test('small lots stay strict under ISO 2859-1 UP arrows', () => {
+  for (const lotSize of [2, 5, 8, 15, 25]) {
+    const plan = inspectionPlan({ lotSize, majorAql: 2.5, minorAql: 4.0 });
+    assert.equal(plan.sampleSize, Math.min(5, lotSize), `lot ${lotSize}`);
+    assert.equal(plan.limits.major.accept, 0, `lot ${lotSize} major Ac`);
+    assert.equal(plan.limits.minor.accept, 0, `lot ${lotSize} minor Ac`);
+  }
+});
+
 test('carton draw is repeatable, exact and within carton contents', () => {
   const cartons = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, pieces: 30 }));
   const a = drawCartons({ cartons, sampleSize: 125, seed: 's1' });

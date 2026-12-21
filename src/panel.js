@@ -1,10 +1,11 @@
 import resolverPackage from '@forge/resolver';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as rules from './core/inspection.js';
-import { loadState, saveState, loadPhoto, photoUsedOn, savePhotoWithState, saveFixTicket, claimRevision, releaseRevision } from './store.js';
+import { loadState, saveState, loadPhoto, claimPhotoHash, releasePhotoHash, savePhotoWithState, saveFixTicket, markFixTicket, claimRevision, releaseRevision } from './store.js';
 import { canEdit, createFixTicket } from './jira.js';
 
 const MAX_PHOTO_CHARS = 235_000; // one stored value may hold 240 KiB
+const JPEG_BASE64 = /^\/9j\/[A-Za-z0-9+/]+=*$/;
 // These are CommonJS packages: from an ES module the class sits one level down.
 const Resolver = resolverPackage.default ?? resolverPackage;
 const resolver = new Resolver();
@@ -44,12 +45,19 @@ function change(name, apply) {
 async function addFixTicket(state, issueId) {
   const round = rules.lastRound(state);
   const ticket = await createFixTicket(issueId, round);
-  state.fixes = { ...state.fixes, [round.no]: ticket };
-  await saveFixTicket(issueId, state, ticket.id);
+  const next = structuredClone(state);
+  next.fixes = { ...next.fixes, [round.no]: ticket };
+  try {
+    await saveFixTicket(issueId, next, ticket.id);
+    state.fixes = next.fixes;
+  } catch (e) {
+    await markFixTicket(ticket.id, issueId).catch(() => {});
+    throw e;
+  }
 }
 
 resolver.define('load', async ({ context }) => view(await loadState(context.extension.issue.id)));
-resolver.define('photo', async ({ payload, context }) => ({ base64: (await loadPhoto(context.extension.issue.id, String(payload.id))) ?? null }));
+resolver.define('photo', async ({ payload = {}, context }) => ({ base64: (await loadPhoto(context.extension.issue.id, String(payload.id ?? ''))) ?? null }));
 
 change('start', (s, { setup, fixNote }, meta) => rules.startRound(s, { setup, fixNote, seed: randomBytes(16).toString('hex'), ...meta }));
 change('cartonDone', (s, { cartonId, done }) => rules.setCartonDone(s, { cartonId, done }));
@@ -69,13 +77,18 @@ change('createFix', async (s, _, meta, issueId) => {
   return true;
 });
 change('addPhoto', async (s, { base64, dhash }, meta, issueId) => {
-  if (typeof base64 !== 'string' || base64.length > MAX_PHOTO_CHARS || !base64.startsWith('/9j/')) throw new rules.RuleError('That photo could not be read.');
+  if (typeof base64 !== 'string' || base64.length > MAX_PHOTO_CHARS || !JPEG_BASE64.test(base64)) throw new rules.RuleError('That photo could not be read.');
   const id = randomUUID();
   const sha256 = createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex');
   rules.addPhoto(s, { id, sha256, dhash: /^[0-9a-f]{16}$/.test(dhash) ? dhash : null, ...meta });
-  const usedOn = await photoUsedOn(sha256);
-  if (usedOn && usedOn !== String(issueId)) throw new rules.RuleError('This exact photo was already used on another shipment. Take a new one.');
-  await savePhotoWithState(issueId, s, id, sha256, base64);
+  const claim = await claimPhotoHash(sha256, issueId);
+  if (claim.owner !== String(issueId)) throw new rules.RuleError('This exact photo was already used on another shipment. Take a new one.');
+  try {
+    await savePhotoWithState(issueId, s, id, sha256, base64);
+  } catch (e) {
+    if (claim.claimed) await releasePhotoHash(sha256);
+    throw e;
+  }
   return true;
 });
 

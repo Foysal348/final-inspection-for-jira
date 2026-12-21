@@ -5,17 +5,24 @@ function canvasOf(w, h) { const c = document.createElement('canvas'); c.width = 
 export function paint(canvas, bitmap) { canvas.width = bitmap.width; canvas.height = bitmap.height; canvas.getContext('2d').drawImage(bitmap, 0, 0); }
 
 // Shrinks the photo until it fits in one stored value, and takes a fingerprint of how it looks.
+const QUALITIES = [0.82, 0.7, 0.58, 0.46, 0.34, 0.22, 0.12];
 export async function prepare(source) {
-  const scale = Math.min(1, MAX_SIDE / Math.max(source.width, source.height));
-  const canvas = canvasOf(Math.max(1, Math.round(source.width * scale)), Math.max(1, Math.round(source.height * scale)));
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-  let base64;
-  for (let quality = 0.82; quality > 0.1; quality -= 0.12) {
-    base64 = canvas.toDataURL('image/jpeg', quality).split(',')[1];
+  let scale = Math.min(1, MAX_SIDE / Math.max(source.width, source.height));
+  let canvas;
+  let base64 = '';
+  for (let pass = 0; pass < 5; pass += 1) {
+    canvas = canvasOf(Math.max(1, Math.round(source.width * scale)), Math.max(1, Math.round(source.height * scale)));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    for (const quality of QUALITIES) {
+      base64 = canvas.toDataURL('image/jpeg', quality).split(',')[1];
+      if (base64.length <= MAX_CHARS) break;
+    }
     if (base64.length <= MAX_CHARS) break;
+    scale *= 0.75;
   }
+  if (base64.length > MAX_CHARS) throw new Error('Photo is too large even after compression.');
   return { base64, dhash: dhash(canvas), bitmap: await createImageBitmap(canvas) };
 }
 

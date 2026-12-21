@@ -47,6 +47,7 @@ export function startRound(state, { setup, fixNote, seed, by, at }) {
     must(setup && whole(setup.lotSize, 2, 5_000_000), 'Order quantity must be a whole number of 2 or more.');
     must(whole(setup.cartonCount, 1, 5000) && setup.cartonCount <= setup.lotSize, 'Carton count must be between 1 and 5,000, and not more than the pieces.');
     const { lotSize, cartonCount, level = 'II', majorAql = 2.5, minorAql = 4.0 } = setup;
+    must(majorAql <= minorAql, 'Major AQL cannot be looser (higher) than minor AQL.');
     const supplier = String(setup.supplier ?? '').trim().slice(0, 80);
     state.setup = { supplier, lotSize, cartonCount, level, majorAql, minorAql };
   }
@@ -91,10 +92,11 @@ export function addDefect(state, { id, photoId, x, y, piece, severity, type, by,
 // so a FAIL cannot quietly be turned into a PASS by deleting defects.
 export function removeDefect(state, { id, by, at }) {
   const round = openRound(state);
+  must((round.removed?.length ?? 0) < 100, 'Too many defects have been removed in this inspection.');
   const index = round.defects.findIndex((d) => d.id === id);
   must(index >= 0, 'That defect no longer exists.');
   const [gone] = round.defects.splice(index, 1);
-  round.removed = [...(round.removed ?? []), { ...gone, removedBy: by, removedAt: at }].slice(-100);
+  round.removed = [...(round.removed ?? []), { ...gone, removedBy: by, removedAt: at }];
 }
 
 export const inspectedPieces = (round) => round.cartons.reduce((sum, c) => sum + (c.done ? c.take : 0), 0);
@@ -116,7 +118,7 @@ export function closeRound(state, { paceNote, by, at }) {
   must(verdict.result !== 'IN_PROGRESS', `${verdict.remaining} pieces are still unchecked.`);
   const speed = pace(round, at);
   if (verdict.result === 'PASS' && speed.tooFast) {
-    must(typeof paceNote === 'string' && paceNote.trim().length >= 10, `${speed.pieces} pieces in ${speed.seconds} seconds is too fast for one inspector. Explain how they were checked.`);
+    must(typeof paceNote === 'string' && paceNote.trim().length >= 10, `${speed.pieces} pieces in ${speed.seconds} seconds is too fast for one inspector. Explain how they were checked (at least 10 characters).`);
     round.fast = { seconds: speed.seconds, note: paceNote.trim().slice(0, 500) };
   }
   Object.assign(round, { result: verdict.result, counts: verdict.counts, broken: verdict.broken, inspected: inspectedPieces(round), closedBy: by, closedAt: at });

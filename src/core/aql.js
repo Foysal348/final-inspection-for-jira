@@ -74,6 +74,7 @@ export function inspectionPlan({ lotSize, level = 'II', majorAql = 2.5, minorAql
     const d = idx + aqlIndex(aql) - 10;
     if (d > LAST) return DIAGONAL[LAST]; // stricter than the table, never looser
     const value = cell(idx, aqlIndex(aql));
+    if (value === UP) return 0; // ISO 2859-1 UP arrow at d=1 points to Ac=0
     return typeof value === 'number' ? value : null;
   };
   while (Object.values(aqls).some((a) => acceptAt(i, a) === null)) i += 1;

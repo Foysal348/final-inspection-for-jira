@@ -35,6 +35,7 @@ Open the install link from the Devpost page, pick your Jira site and approve the
 
 On a site with Rovo, open Rovo chat and pick **Final Inspection Analyst**. Try:
 - "Why is this shipment blocked?" (while viewing a ticket)
+- "Which shipments are currently blocked?"
 - "Which defects keep coming back?"
 - "Which supplier fails inspection most often?"
 

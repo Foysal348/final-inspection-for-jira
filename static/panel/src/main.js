@@ -5,6 +5,7 @@ import { h } from '../../shared/dom.js';
 const app = document.getElementById('app');
 const ui = { data: null, busy: false, error: '', photoId: null, draft: null, severity: 'major', type: '', piece: '', form: {} };
 const bitmaps = new Map();
+const photoLoads = new Map(); // id -> 'loading' | 'error'
 const SEVERITIES = ['critical', 'major', 'minor'];
 const title = (s) => s[0].toUpperCase() + s.slice(1);
 const n = (v) => v.toLocaleString('en-US');
@@ -31,7 +32,7 @@ function field(label, key, props, initial) {
 }
 function choose(label, key, options, initial) {
   ui.form[key] ??= initial;
-  return h('label', {}, label, h('select', { onchange: (e) => { ui.form[key] = e.target.value; } },
+  return h('label', {}, label, h('select', { onchange: (e) => { ui.form[key] = e.target.value; render(); } },
     options.map(([value, text]) => h('option', { value, selected: value === ui.form[key] }, text))));
 }
 
@@ -42,6 +43,14 @@ function setupView() {
     run(() => send('start', { setup: { supplier: f.supplier, lotSize: Number(f.lot), cartonCount: Number(f.cartons), level: f.level, majorAql: Number(f.major), minorAql: Number(f.minor) } }));
   };
   const aql = ['0.65', '1', '1.5', '2.5', '4', '6.5'].map((v) => [v, v]);
+  const level = ui.form.level ?? 'II';
+  const major = ui.form.major ?? '2.5';
+  const minor = ui.form.minor ?? '4';
+  const details = h('details', { open: !!ui.form.advancedOpen, ontoggle: (e) => { ui.form.advancedOpen = e.target.open; } },
+    h('summary', { class: 'muted small' }, `Sampling standard: level ${level}, AQL ${major} major, ${minor} minor`),
+    h('div', { class: 'form' },
+      choose('Inspection level', 'level', [['I', 'I (fewer pieces)'], ['II', 'II (normal)'], ['III', 'III (more pieces)']], 'II'),
+      choose('Major AQL', 'major', aql, '2.5'), choose('Minor AQL', 'minor', aql, '4')));
   return h('form', { class: 'stack', onsubmit: start },
     h('h2', {}, 'Inspect this shipment before it leaves'),
     h('p', { class: 'muted' }, 'Enter what was ordered. The app works out how many pieces to check and picks the cartons at random.'),
@@ -49,10 +58,7 @@ function setupView() {
       field('Order quantity (pieces)', 'lot', { type: 'number', min: 2, step: 1, required: true, placeholder: '3000' }, ''),
       field('Number of cartons', 'cartons', { type: 'number', min: 1, max: 5000, step: 1, required: true, placeholder: '60' }, ''),
       field('Supplier (optional)', 'supplier', { type: 'text', maxLength: 80, placeholder: 'Northwind Apparel' }, '')),
-    h('details', {}, h('summary', { class: 'muted small' }, 'Sampling standard: level II, AQL 2.5 major, 4.0 minor'),
-      h('div', { class: 'form' },
-        choose('Inspection level', 'level', [['I', 'I (fewer pieces)'], ['II', 'II (normal)'], ['III', 'III (more pieces)']], 'II'),
-        choose('Major AQL', 'major', aql, '2.5'), choose('Minor AQL', 'minor', aql, '4'))),
+    details,
     h('div', {}, h('button', { class: 'primary', type: 'submit', disabled: ui.busy }, ui.busy ? 'Picking cartons…' : 'Start inspection')));
 }
 
@@ -71,7 +77,7 @@ function cartonsView(r) {
   return h('section', { class: 'stack' },
     h('h3', {}, `Open these ${r.cartons.length} cartons`),
     h('p', { class: 'muted small' }, 'Tick a carton when every piece listed for it has been checked.'),
-    h('div', { class: 'cartons' }, r.cartons.map((c) => h('label', { class: `carton ${c.done ? 'done' : ''}` },
+    h('div', { class: 'cartons' }, r.cartons.map((c) => h('label', { class: `carton ${c.done ? 'done' : ''} ${ui.busy ? 'disabled' : ''}` },
       h('input', { type: 'checkbox', checked: c.done, disabled: ui.busy, onchange: (e) => { const done = e.target.checked; run(() => send('cartonDone', { cartonId: c.id, done })); } }),
       h('span', {}, h('strong', {}, `Carton ${c.id}`), h('span', { class: 'muted small num' }, c.take === 1 ? `Piece ${c.first}` : `Pieces ${c.first}–${c.last}`))))));
 }
@@ -82,15 +88,27 @@ const pin = (label, cls, x, y) => {
   return el;
 };
 
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
+
 function photoCanvas(r, open) {
   const id = ui.photoId;
+  const loaded = bitmaps.has(id);
+  const status = photoLoads.get(id);
+  if (!loaded && !status) loadBitmap(id);
+  if (!loaded) {
+    return h('div', { class: 'photo' }, h('div', { class: 'photo-status muted small' },
+      status === 'error'
+        ? [h('p', {}, 'Photo could not be loaded.'), button('Retry', () => { photoLoads.delete(id); render(); }, { class: 'link' })]
+        : 'Loading photo…'));
+  }
   const canvas = h('canvas', { role: 'img', 'aria-label': 'Photo of the goods with defects marked' });
   const box = h('div', { class: `photo ${open ? 'open' : ''}` }, canvas);
-  if (bitmaps.has(id)) paint(canvas, bitmaps.get(id));
-  else loadBitmap(id).then(() => { if (bitmaps.has(id)) paint(canvas, bitmaps.get(id)); });
+  paint(canvas, bitmaps.get(id));
   if (open) canvas.addEventListener('click', (e) => {
+    if (ui.busy) return;
     const b = canvas.getBoundingClientRect();
-    ui.draft = { x: (e.clientX - b.left) / b.width, y: (e.clientY - b.top) / b.height };
+    if (!b.width || !b.height) return;
+    ui.draft = { x: clamp01((e.clientX - b.left) / b.width), y: clamp01((e.clientY - b.top) / b.height) };
     render();
   });
   r.defects.forEach((d, i) => { if (d.photoId === id) box.append(pin(i + 1, d.severity, d.x, d.y)); });
@@ -98,19 +116,33 @@ function photoCanvas(r, open) {
   return box;
 }
 async function loadBitmap(id) {
+  photoLoads.set(id, 'loading');
   try {
     const { base64 } = await invoke('photo', { id });
-    if (base64) bitmaps.set(id, await createImageBitmap(new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type: 'image/jpeg' })));
-  } catch (e) { console.error(e); }
+    if (!base64) { photoLoads.set(id, 'error'); render(); return; }
+    bitmaps.set(id, await createImageBitmap(new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type: 'image/jpeg' })));
+    photoLoads.delete(id);
+  } catch (e) { console.error(e); photoLoads.set(id, 'error'); }
+  render();
 }
 
 function upload(source) {
   return run(async () => {
     let photo;
-    try { photo = await prepare(await source()); } catch { ui.error = 'That file is not a photo this browser can open. Try a JPG or PNG.'; return; }
+    let raw;
+    try {
+      raw = await source();
+      photo = await prepare(raw);
+    } catch (e) {
+      ui.error = e?.message?.includes('too large') ? 'That photo is too large to store. Try a smaller image.' : 'That file is not a photo this browser can open. Try a JPG or PNG.';
+      return;
+    } finally {
+      raw?.close?.();
+    }
     if (await send('addPhoto', { base64: photo.base64, dhash: photo.dhash })) {
       ui.photoId = round().photos.at(-1).id; ui.draft = null;
       bitmaps.set(ui.photoId, photo.bitmap);
+      photoLoads.delete(ui.photoId);
     }
   });
 }
@@ -132,7 +164,9 @@ function defectForm(r) {
   const save = (e) => {
     e.preventDefault();
     run(async () => {
-      if (await send('addDefect', { photoId: ui.photoId, ...ui.draft, piece: Number(ui.piece), severity: ui.severity, type: ui.type })) { ui.draft = null; ui.type = ''; ui.piece = ''; }
+      if (await send('addDefect', { photoId: ui.photoId, ...ui.draft, piece: Number(ui.piece), severity: ui.severity, type: ui.type })) {
+        ui.draft = null; ui.type = ''; ui.piece = ''; ui.severity = 'major';
+      }
     });
   };
   return h('form', { class: 'stack', onsubmit: save },
@@ -140,17 +174,26 @@ function defectForm(r) {
     h('label', {}, 'What is wrong?', h('input', { required: true, maxLength: 80, value: ui.type, placeholder: 'Open seam, stain, wrong label…', oninput: (e) => { ui.type = e.target.value; } })),
     h('label', {}, `Piece number (1–${r.plan.sampleSize})`, h('input', { type: 'number', required: true, min: 1, max: r.plan.sampleSize, value: ui.piece, oninput: (e) => { ui.piece = e.target.value; } })),
     h('div', { class: 'choice', role: 'group', 'aria-label': 'Severity' }, SEVERITIES.map((s) => button(title(s), () => { ui.severity = s; render(); }, { class: s, 'aria-pressed': String(ui.severity === s) }))),
-    h('div', { class: 'row' }, h('button', { class: 'primary', type: 'submit', disabled: ui.busy }, 'Save defect'), button('Cancel', () => { ui.draft = null; render(); }, { class: 'link' })));
+    h('div', { class: 'row' }, h('button', { class: 'primary', type: 'submit', disabled: ui.busy }, ui.busy ? 'Saving…' : 'Save defect'), button('Cancel', () => { ui.draft = null; render(); }, { class: 'link' })));
 }
 
 function defectList(r, open) {
   const removed = r.removed ?? [];
   if (!r.defects.length && !removed.length) return null;
+  const photoIndex = (photoId) => r.photos.findIndex((p) => p.id === photoId) + 1;
   return h('section', { class: 'stack' }, h('h3', {}, `Defects (${r.defects.length})`),
     removed.length > 0 && h('p', { class: 'muted small' }, `${removed.length} removed: ${removed.map((d) => d.type).join(', ')}. Removals stay in the report.`),
-    h('ol', { class: 'list' }, r.defects.map((d, i) => h('li', {}, pin(i + 1, d.severity),
-      h('div', {}, d.type, h('div', { class: 'muted small' }, `${title(d.severity)}, piece ${d.piece}, carton ${r.cartons.find((c) => d.piece >= c.first && d.piece <= c.last).id}`)),
-      open && button('Remove', () => run(() => send('removeDefect', { id: d.id })), { class: 'link', 'aria-label': `Remove defect ${i + 1}` })))));
+    h('ol', { class: 'list' }, r.defects.map((d, i) => {
+      const cartonId = r.cartons.find((c) => d.piece >= c.first && d.piece <= c.last)?.id ?? '?';
+      const pNo = photoIndex(d.photoId);
+      const multi = r.photos.length > 1 && pNo > 0;
+      return h('li', {
+        class: multi ? 'clickable' : '',
+        onclick: multi ? () => { if (ui.photoId !== d.photoId) { ui.photoId = d.photoId; ui.draft = null; render(); } } : undefined,
+      }, pin(i + 1, d.severity),
+      h('div', {}, d.type, h('div', { class: 'muted small' }, `${title(d.severity)}, piece ${d.piece}, carton ${cartonId}${multi ? `, photo ${pNo}` : ''}`)),
+      open && button('Remove', (e) => { e.stopPropagation(); run(() => send('removeDefect', { id: d.id })); }, { class: 'link', 'aria-label': `Remove defect ${i + 1}` }));
+    })));
 }
 
 const duration = (s) => (s < 120 ? `${s} seconds` : `${Math.round(s / 60)} minutes`);
@@ -163,13 +206,27 @@ function openView(r) {
   const detail = failed ? `Too many defective pieces: ${overLimit(r, live.counts, live.broken)}. Close the inspection to record the result.`
     : live.result === 'PASS' ? 'Close the inspection to release the shipment.'
       : `${n(r.plan.lotSize)} pieces ordered, so check ${r.plan.sampleSize} from ${r.cartons.length} cartons. The ticket cannot move on until this is done.`;
+  const needsPace = live.result === 'PASS' && live.tooFast;
+  const paceReady = !needsPace || (ui.form.pace ?? '').trim().length >= 10;
+  const closeLabel = ui.busy ? 'Closing…' : failed ? 'Close as failed' : live.result === 'PASS' ? 'Close as passed' : 'Close inspection';
+  const closeBtn = button(closeLabel, () => run(async () => { if (await send('close', { paceNote: ui.form.pace })) ui.form.pace = ''; }), {
+    class: 'primary',
+    disabled: live.result === 'IN_PROGRESS' || !paceReady,
+  });
   return [
     h('div', { class: `verdict ${live.result}` },
-      h('div', { class: 'row between' }, h('h2', { class: 'num' }, heading), button(failed ? 'Close as failed' : 'Close as passed', () => run(async () => { if (await send('close', { paceNote: ui.form.pace })) ui.form.pace = ''; }), { class: 'primary', disabled: live.result === 'IN_PROGRESS' })),
+      h('div', { class: 'row between' }, h('h2', { class: 'num' }, heading), closeBtn),
       h('p', {}, detail),
-      live.result === 'PASS' && live.tooFast && h('label', {}, 'That was very quick. How were the pieces checked?',
-        h('input', { maxLength: 500, value: ui.form.pace ?? '', placeholder: 'Four inspectors worked at the same time', oninput: (e) => { ui.form.pace = e.target.value; } }),
-        h('span', { class: 'small' }, 'Your answer becomes part of the sealed report.'))),
+      needsPace && h('label', {}, 'That was very quick. How were the pieces checked?',
+        h('input', {
+          required: true, minLength: 10, maxLength: 500, value: ui.form.pace ?? '',
+          placeholder: 'Four inspectors worked at the same time',
+          oninput: (e) => {
+            ui.form.pace = e.target.value;
+            closeBtn.disabled = ui.busy || ui.form.pace.trim().length < 10;
+          },
+        }),
+        h('span', { class: 'small' }, 'Required (at least 10 characters). Your answer becomes part of the sealed report.'))),
     meters(r, live.counts), cartonsView(r),
     h('div', { class: 'work' }, photoView(r, true), h('div', { class: 'stack' }, defectForm(r), defectList(r, true))),
   ];
@@ -205,7 +262,13 @@ function historyView(rounds) {
 }
 
 function render() {
-  if (!ui.data) { app.replaceChildren(h('p', { class: 'notice' }, 'The inspection could not be loaded.'), h('div', {}, button('Try again', () => run(reload)))); return; }
+  if (!ui.data) {
+    app.replaceChildren(
+      ui.busy ? h('p', { class: 'muted', role: 'status' }, 'Loading inspection…') : h('p', { class: 'notice', role: 'alert' }, 'The inspection could not be loaded.'),
+      !ui.busy && h('div', {}, button('Try again', () => run(reload))),
+    );
+    return;
+  }
   const r = round();
   app.replaceChildren(...[
     ui.error && h('p', { class: 'notice', role: 'alert' }, ui.error),

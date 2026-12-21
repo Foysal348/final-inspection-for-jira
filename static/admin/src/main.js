@@ -3,7 +3,7 @@ import { h } from '../../shared/dom.js';
 import { prepare, samplePhoto } from '../../shared/photo.js';
 
 const app = document.getElementById('app');
-const ui = { spaces: null, projectId: '', workflows: null, busy: '', error: '', made: [] };
+const ui = { spaces: null, projectId: '', workflows: null, busy: '', error: '', made: [], query: '' };
 
 async function ask(name, payload) {
   const answer = await invoke(name, payload);
@@ -16,29 +16,46 @@ async function run(label, work) {
   try { await work(); } catch (e) { console.error(e); ui.error = e.shown ? e.message : 'That did not go through. Check your connection and try again.'; }
   ui.busy = ''; render();
 }
-const loadSpaces = async () => { ui.spaces = (await ask('spaces', { query: ui.query ?? '' })).spaces; if (ui.spaces.length === 1) { ui.projectId = ui.spaces[0].id; await loadSteps(); } };
+async function loadSpaces() {
+  ui.spaces = (await ask('spaces', { query: ui.query ?? '' })).spaces;
+  if (ui.spaces.length === 1) {
+    if (ui.projectId !== ui.spaces[0].id) ui.made = [];
+    ui.projectId = ui.spaces[0].id;
+    await loadSteps();
+  } else if (!ui.spaces.some((s) => s.id === ui.projectId)) {
+    ui.projectId = '';
+    ui.workflows = null;
+    ui.made = [];
+  }
+}
 const loadSteps = async () => { ui.workflows = null; ui.workflows = (await ask('transitions', { projectId: ui.projectId })).workflows; };
-const button = (label, onclick, props = {}) => h('button', { type: 'button', onclick, ...props, disabled: !!ui.busy }, label);
+const button = (label, onclick, props = {}) => h('button', { type: 'button', onclick, ...props, disabled: !!ui.busy || !!props.disabled }, label);
 
 function spacePicker() {
+  const search = (e) => { e.preventDefault(); ui.query = (ui.query ?? '').trim(); run('Searching…', loadSpaces); };
   return h('section', { class: 'stack' }, h('h2', {}, '1. Choose the space that holds your shipments'),
-    h('label', {}, 'Find a space by name or key', h('input', { type: 'search', value: ui.query ?? '', placeholder: 'Shipments, SHIP…',
-      onchange: (e) => { ui.query = e.target.value.trim(); run('Searching…', loadSpaces); } })),
-    h('label', {}, 'Space', h('select', { disabled: !!ui.busy, onchange: (e) => { ui.projectId = e.target.value; ui.made = []; run('Reading the workflow…', loadSteps); } },
+    h('form', { class: 'row', onsubmit: search },
+      h('label', { style: 'flex: 1; min-width: 200px;' }, 'Find a space by name or key',
+        h('input', { type: 'search', disabled: !!ui.busy, value: ui.query ?? '', placeholder: 'Shipments, SHIP…', oninput: (e) => { ui.query = e.target.value; } })),
+      h('button', { type: 'submit', disabled: !!ui.busy, style: 'align-self: end;' }, 'Search')),
+    ui.spaces.length === 0 && ui.query && h('p', { class: 'muted small' }, `No spaces matched “${ui.query}”. Clear the search to see all spaces.`),
+    ui.spaces.length > 0 && h('label', {}, 'Space', h('select', { disabled: !!ui.busy, onchange: (e) => { ui.projectId = e.target.value; ui.made = []; run('Reading the workflow…', loadSteps); } },
       h('option', { value: '', selected: !ui.projectId, disabled: true }, 'Choose a space'),
       ui.spaces.map((s) => h('option', { value: s.id, selected: s.id === ui.projectId }, `${s.name} (${s.key})`)))));
 }
 
 function steps() {
   if (!ui.workflows) return null;
+  if (!ui.workflows.length) return h('section', { class: 'stack' }, h('h2', {}, '2. Choose which step needs a passed inspection'), h('p', { class: 'notice' }, 'No editable workflows were found for this space.'));
   return h('section', { class: 'stack' }, h('h2', {}, '2. Choose which step needs a passed inspection'),
     h('p', { class: 'muted' }, 'Pick the step that means the goods leave, such as “Shipped” or “Done”. Jira will refuse it until the shipment passes.'),
     ui.workflows.map((w) => h('div', { class: 'stack' }, h('h3', {}, w.name),
+      !w.editable && h('p', { class: 'muted small' }, 'This workflow is read-only and cannot be edited here.'),
       h('ul', { class: 'list' }, [...w.transitions].sort((a, b) => b.final - a.final).map((t) => h('li', {},
         h('div', {}, t.name, h('div', { class: 'muted small' }, t.on ? 'Blocked until the inspection passes' : `Moves the ticket to ${t.to}`)),
         button(t.on ? 'Remove block' : 'Block until passed', () => run(t.on ? 'Removing the block…' : 'Adding the block…', async () => {
           await ask('protect', { projectId: ui.projectId, workflowId: w.id, transitionId: t.id, on: !t.on }); await loadSteps();
-        }), { class: t.on || !t.final ? '' : 'primary' })))))),
+        }), { class: t.on || !t.final ? '' : 'primary', disabled: !w.editable })))))),
     unblocked().length > 0 && ui.workflows.some((w) => w.transitions.some((t) => t.on)) && h('p', { class: 'notice' },
       `These steps still reach a finished status without an inspection: ${unblocked().join(', ')}. Block them too, or remove them from the workflow.`),
     h('p', { class: 'muted small' }, 'Other spaces that share this workflow get the same block.'));
@@ -51,16 +68,17 @@ function demo() {
     ui.made = [];
     const { demos } = await ask('demoList');
     for (let index = 0; index < demos.length; index += 1) {
+      ui.busy = `Creating example ${index + 1} of ${demos.length}…`; render();
       const base64 = demos[index].photo ? (await prepare(await samplePhoto())).base64 : undefined;
       const { key } = await ask('demo', { projectId: ui.projectId, index, base64 });
       ui.made.push({ key, summary: demos[index].summary }); render();
     }
   });
   return h('section', { class: 'stack' }, h('h2', {}, '3. Try it with example shipments'),
-    h('p', { class: 'muted' }, 'Adds five tickets to the chosen space: one failed, two passed, one half checked and one for you to inspect. Delete them whenever you like.'),
-    h('div', {}, button('Add example shipments', make)),
+    h('p', { class: 'muted' }, 'Adds five tickets to the chosen space: one failed (with a fix ticket), two passed, one half checked and one for you to inspect. Delete them whenever you like.'),
+    h('div', {}, button(ui.busy.startsWith('Creating') ? ui.busy : 'Add example shipments', make)),
     ui.made.length > 0 && h('ul', { class: 'list' }, ui.made.map((m) => h('li', {}, h('div', {}, m.summary), button(m.key, () => router.open(`/browse/${m.key}`))))),
-    ui.made.length > 0 && h('p', { class: 'muted' }, 'On a ticket, click the apps icon beside the title and choose Final Inspection.'));
+    ui.made.length > 0 && h('p', { class: 'muted' }, 'On a ticket, click the Final Inspection app icon under the summary.'));
 }
 
 function render() {

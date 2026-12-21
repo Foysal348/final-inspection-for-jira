@@ -1,28 +1,31 @@
 import resolverPackage from '@forge/resolver';
 import { route } from '@forge/api';
 import { createHash, randomUUID } from 'node:crypto';
-import { jira } from './jira.js';
+import { jira, createFixTicket } from './jira.js';
 import { DEMO, buildDemo } from './core/demo.js';
-import { savePhotoWithState, saveState } from './store.js';
+import { lastRound } from './core/inspection.js';
+import { savePhotoWithState, saveState, saveFixTicket, markFixTicket } from './store.js';
 
 const Resolver = resolverPackage.default ?? resolverPackage;
 const resolver = new Resolver();
 const GATE = '/static/shipment-gate';
+const JPEG_BASE64 = /^\/9j\/[A-Za-z0-9+/]+=*$/;
 const isGate = (rule) => rule.parameters?.key?.endsWith(GATE);
 
 // All calls run as the signed-in user: Jira itself refuses anyone who is not an admin.
-function answer(name, work) {
+function answer(name, work, fallback = 'Jira did not accept that. Try again, or add the rule by hand in the workflow editor.') {
   resolver.define(name, async (request) => {
     try { return await work(request.payload ?? {}, request.context); } catch (e) {
       console.error(name, e);
-      return { error: / 40[13]:/.test(e.message) ? 'Jira says you need to be an admin to do this.' : 'Jira did not accept that. Try again, or add the rule by hand in the workflow editor.' };
+      return { error: / 40[13]:/.test(e.message) ? 'Jira says you need to be an admin to do this.' : fallback };
     }
   });
 }
 
 async function workflowsOf(projectId) {
-  const { issueTypes } = await jira(route`/rest/api/3/project/${projectId}`);
+  const { issueTypes = [] } = await jira(route`/rest/api/3/project/${projectId}`);
   const types = issueTypes.filter((t) => !t.subtask);
+  if (!types.length) return { workflows: [], statuses: [], issueTypeId: null };
   const found = await jira(route`/rest/api/3/workflows`, { projectAndIssueTypes: types.map((t) => ({ projectId: String(projectId), issueTypeId: t.id })) });
   return { ...found, issueTypeId: types[0].id };
 }
@@ -49,10 +52,14 @@ answer('protect', async ({ projectId, workflowId, transitionId, on }, context) =
   const w = workflows.find((x) => x.id === workflowId);
   const t = w?.transitions.find((x) => x.id === transitionId);
   if (!t) return { error: 'That step no longer exists. Choose the space again.' };
+  if (w.isEditable === false) return { error: 'This workflow is read-only and cannot be edited here.' };
   t.validators = (t.validators ?? []).filter((v) => !isGate(v));
   if (on) {
-    const { forgeRules } = await jira(route`/rest/api/3/workflows/capabilities?projectId=${projectId}&issueTypeId=${issueTypeId}`);
-    const rules = forgeRules.filter((r) => r.id.endsWith(GATE));
+    const capPath = issueTypeId
+      ? route`/rest/api/3/workflows/capabilities?projectId=${projectId}&issueTypeId=${issueTypeId}`
+      : route`/rest/api/3/workflows/capabilities?workflowId=${workflowId}`;
+    const { forgeRules = [] } = await jira(capPath);
+    const rules = forgeRules.filter((r) => r.id?.endsWith(GATE));
     const rule = rules.find((r) => context.environmentId && r.id.includes(context.environmentId)) ?? rules[0];
     if (!rule) return { error: 'Jira does not offer the inspection rule for this space yet. Wait a minute and try again.' };
     t.validators.push({ ruleKey: rule.ruleKey, parameters: { key: rule.id, config: '{}', id: randomUUID(), disabled: 'false' } });
@@ -62,7 +69,7 @@ answer('protect', async ({ projectId, workflowId, transitionId, on }, context) =
     statuses: statuses.map((s) => pick(s, ['id', 'statusReference', 'name', 'statusCategory', 'description'])),
     workflows: [{
       ...pick(w, ['id', 'version', 'description', 'startPointLayout', 'loopedTransitionContainerLayout', 'transitions']),
-      statuses: w.statuses.map((s) => pick(s, ['statusReference', 'layout', 'properties'])),
+      statuses: w.statuses.map((s) => pick(s, ['statusReference', 'layout', 'properties', 'approvalConfiguration'])),
     }],
   };
   const { errors = [] } = await jira(route`/rest/api/3/workflows/update/validation`, { payload, validationOptions: { levels: ['ERROR'] } });
@@ -83,15 +90,25 @@ answer('demo', async ({ projectId, index, base64 }, context) => {
   if (!(await isAdmin())) return { error: 'Jira says you need to be an admin to do this.' };
   const demo = DEMO[index];
   if (!demo) return { error: 'That example does not exist.' };
-  if (demo.photo && !(typeof base64 === 'string' && base64.startsWith('/9j/') && base64.length <= 235_000)) return { error: 'The example photo could not be made.' };
-  const { issueTypes } = await jira(route`/rest/api/3/project/${projectId}`);
+  if (demo.photo && !(typeof base64 === 'string' && base64.length <= 235_000 && JPEG_BASE64.test(base64))) return { error: 'The example photo could not be made.' };
+  const { issueTypes = [] } = await jira(route`/rest/api/3/project/${projectId}`);
   const type = issueTypes.find((t) => t.name === 'Task') ?? issueTypes.find((t) => !t.subtask);
+  if (!type) return { error: 'This space has no standard issue type for example shipments.' };
   const issue = await jira(route`/rest/api/3/issue`, { fields: { project: { id: String(projectId) }, issuetype: { id: type.id }, summary: demo.summary } });
   const photo = demo.photo && { id: randomUUID(), sha256: createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex'), dhash: null };
   const state = buildDemo(demo, { photo, by: context.accountId, now: Date.now(), newId: randomUUID });
   if (photo) await savePhotoWithState(issue.id, state, photo.id, photo.sha256, base64);
   else if (demo.rounds.length) await saveState(issue.id, state);
+  const latest = lastRound(state);
+  if (latest?.result === 'FAIL') {
+    try {
+      const ticket = await createFixTicket(issue.id, latest);
+      const next = structuredClone(state);
+      next.fixes = { ...next.fixes, [latest.no]: ticket };
+      try { await saveFixTicket(issue.id, next, ticket.id); } catch (e) { await markFixTicket(ticket.id, issue.id).catch(() => {}); throw e; }
+    } catch (e) { console.error('demo fix ticket', e); }
+  }
   return { key: issue.key };
-});
+}, 'Jira did not accept the example ticket. Check that this space allows creating Tasks without extra required fields.');
 
 export const handler = resolver.getDefinitions();
