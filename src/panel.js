@@ -1,0 +1,82 @@
+import resolverPackage from '@forge/resolver';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import * as rules from './core/inspection.js';
+import { loadState, saveState, loadPhoto, photoUsedOn, savePhotoWithState, saveFixTicket, claimRevision, releaseRevision } from './store.js';
+import { canEdit, createFixTicket } from './jira.js';
+
+const MAX_PHOTO_CHARS = 235_000; // one stored value may hold 240 KiB
+// These are CommonJS packages: from an ES module the class sits one level down.
+const Resolver = resolverPackage.default ?? resolverPackage;
+const resolver = new Resolver();
+
+function view(state) {
+  const round = rules.lastRound(state);
+  return { state, live: round && !round.result ? { ...rules.judgeRound(round), inspected: rules.inspectedPieces(round), tooFast: rules.pace(round, new Date().toISOString()).tooFast } : null, intact: rules.sealsIntact(state) };
+}
+
+// Who and which ticket always come from Jira's context, never from the page.
+// Every change names the revision it was based on, so two inspectors
+// (or a retry after a lost connection) cannot overwrite each other.
+function change(name, apply) {
+  resolver.define(name, async ({ payload = {}, context }) => {
+    const issueId = context.extension.issue.id;
+    const [state, allowed] = await Promise.all([loadState(issueId), canEdit(issueId)]);
+    if (!allowed) return { ...view(state), error: 'You need permission to edit this ticket to change its inspection.' };
+    if (payload.rev !== state.rev) return { ...view(state), error: 'This inspection was updated somewhere else. Here is the latest version.' };
+    const meta = { by: context.accountId, at: new Date().toISOString() };
+    const next = structuredClone(state);
+    next.rev += 1;
+    // Only one change may turn revision N into N+1. A double click or a second
+    // inspector loses here instead of silently overwriting the first change.
+    if (!(await claimRevision(issueId, next.rev))) return { ...view(await loadState(issueId)), error: 'This inspection was updated somewhere else. Here is the latest version.' };
+    try {
+      const saved = await apply(next, payload, meta, issueId);
+      if (!saved) await saveState(issueId, next);
+      return view(next);
+    } catch (e) {
+      await releaseRevision(issueId, next.rev);
+      if (!(e instanceof rules.RuleError)) throw e;
+      return { ...view(state), error: e.message };
+    }
+  });
+}
+
+async function addFixTicket(state, issueId) {
+  const round = rules.lastRound(state);
+  const ticket = await createFixTicket(issueId, round);
+  state.fixes = { ...state.fixes, [round.no]: ticket };
+  await saveFixTicket(issueId, state, ticket.id);
+}
+
+resolver.define('load', async ({ context }) => view(await loadState(context.extension.issue.id)));
+resolver.define('photo', async ({ payload, context }) => ({ base64: (await loadPhoto(context.extension.issue.id, String(payload.id))) ?? null }));
+
+change('start', (s, { setup, fixNote }, meta) => rules.startRound(s, { setup, fixNote, seed: randomBytes(16).toString('hex'), ...meta }));
+change('cartonDone', (s, { cartonId, done }) => rules.setCartonDone(s, { cartonId, done }));
+change('addDefect', (s, { photoId, x, y, piece, severity, type }, meta) => rules.addDefect(s, { id: randomUUID(), photoId, x, y, piece, severity, type, ...meta }));
+change('removeDefect', (s, { id }, meta) => rules.removeDefect(s, { id, ...meta }));
+change('close', async (s, { paceNote }, meta, issueId) => {
+  rules.closeRound(s, { paceNote, ...meta });
+  if (rules.lastRound(s).result === 'PASS') return false;
+  await saveState(issueId, s); // the result stands even if Jira refuses the ticket
+  try { await addFixTicket(s, issueId); } catch (e) { console.error('fix ticket', e); }
+  return true;
+});
+change('createFix', async (s, _, meta, issueId) => {
+  const round = rules.lastRound(s);
+  if (round?.result !== 'FAIL' || s.fixes?.[round.no]) throw new rules.RuleError('There is nothing to create a fix ticket for.');
+  try { await addFixTicket(s, issueId); } catch (e) { console.error('fix ticket', e); throw new rules.RuleError('Jira did not accept the fix ticket. Check that you can create tickets in this space.'); }
+  return true;
+});
+change('addPhoto', async (s, { base64, dhash }, meta, issueId) => {
+  if (typeof base64 !== 'string' || base64.length > MAX_PHOTO_CHARS || !base64.startsWith('/9j/')) throw new rules.RuleError('That photo could not be read.');
+  const id = randomUUID();
+  const sha256 = createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex');
+  rules.addPhoto(s, { id, sha256, dhash: /^[0-9a-f]{16}$/.test(dhash) ? dhash : null, ...meta });
+  const usedOn = await photoUsedOn(sha256);
+  if (usedOn && usedOn !== String(issueId)) throw new rules.RuleError('This exact photo was already used on another shipment. Take a new one.');
+  await savePhotoWithState(issueId, s, id, sha256, base64);
+  return true;
+});
+
+export const handler = resolver.getDefinitions();
