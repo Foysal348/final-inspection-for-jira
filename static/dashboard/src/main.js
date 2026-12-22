@@ -1335,13 +1335,16 @@ const MCP_TOOLS = [
   { key: 'get-shipment-readiness', desc: 'Evaluate whether a shipment satisfies release-gate criteria and list any remaining blockers.' },
 ];
 
-const EXAMPLE_PROMPTS = [
-  'Which shipments are blocked and why?',
-  'Is SHIP-6 eligible for release?',
-  'Compare supplier first-pass yields.',
-  'Which defects occur most frequently?',
-  'Which shipments require corrective action?',
-];
+function examplePrompts() {
+  const sampleKey = ui.data?.shipments?.find((s) => !s.canShip)?.key ?? ui.data?.shipments?.[0]?.key ?? 'SHIP-1';
+  return [
+    'Which shipments are blocked and why?',
+    `Is ${sampleKey} eligible for release?`,
+    'Compare supplier first-pass yields.',
+    'Which defects occur most frequently?',
+    'Which shipments require corrective action?',
+  ];
+}
 
 const FORGE_MCP_DOCS_URL = 'https://developer.atlassian.com/platform/forge/manifest-reference/modules/rovo-mcp/';
 
@@ -1434,7 +1437,7 @@ function integrationsTab() {
         h('div', { class: 'row between' },
           h('h2', {}, 'Example Prompts'),
           h('span', { class: 'muted small' }, '1-click copy for Rovo or MCP clients')),
-        h('ul', { class: 'int-prompt-list' }, EXAMPLE_PROMPTS.map((prompt) => {
+        h('ul', { class: 'int-prompt-list' }, examplePrompts().map((prompt) => {
           const copyBtn = h('button', {
             type: 'button',
             class: 'chip int-copy-btn',

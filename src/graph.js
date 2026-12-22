@@ -44,19 +44,21 @@ query ${OP_GET_ASSIGNED_WORK}($userAri: ID!, $first: Int!) {
   atlassianUserAssignedJiraWorkItems(userId: $userAri, first: $first) {
     edges {
       node {
-        id
-        key
-        summary
-        webUrl
-        status {
-          name
-        }
-        issueType {
-          name
-        }
-        assignee {
-          accountId
-          name
+        ... on JiraWorkItem {
+          id
+          key
+          summary
+          webUrl
+          status {
+            name
+          }
+          issueType {
+            name
+          }
+          assignee {
+            accountId
+            name
+          }
         }
       }
     }

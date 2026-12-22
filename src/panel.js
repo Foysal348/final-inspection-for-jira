@@ -1,9 +1,10 @@
 import resolverPackage from '@forge/resolver';
+import { route } from '@forge/api';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as rules from './core/inspection.js';
 import { extractOrderQuantity } from './core/quantity.js';
 import { loadState, saveState, fitsState, loadPhoto, claimPhotoHash, releasePhotoHash, savePhotoWithState, saveFixTicket, markFixTicket, claimRevision, releaseRevision } from './store.js';
-import { canEdit, createFixTicket, issueSummary } from './jira.js';
+import { canEdit, createFixTicket, issueSummary, jira } from './jira.js';
 import { collectFixTicketIds, filterVisibleFixKeys } from './visibility.js';
 
 const MAX_PHOTO_CHARS = 235_000; // one stored value may hold 240 KiB
@@ -98,10 +99,25 @@ export async function detectSummaryQuantity(issueId, readSummary = issueSummary)
 
 resolver.define('load', async ({ context }) => {
   const issueId = context.extension.issue.id;
-  const [state, detection] = await Promise.all([loadState(issueId), detectSummaryQuantity(issueId)]);
+  const detection = await detectSummaryQuantity(issueId);
+  if (detection.status === 'permission_denied') {
+    return { state: rules.emptyState(), live: null, intact: true, detection, detectedQuantity: null, error: detection.error };
+  }
+  const state = await loadState(issueId);
   return { ...(await visibleView(state)), detection, detectedQuantity: detection.quantity };
 });
-resolver.define('photo', async ({ payload, context } = {}) => ({ base64: (await loadPhoto(context.extension.issue.id, String(payload?.id ?? ''))) ?? null }));
+resolver.define('photo', async ({ payload, context } = {}) => {
+  const issueId = context.extension.issue.id;
+  const photoId = String(payload?.id ?? '').trim();
+  if (!photoId) return { base64: null };
+  try {
+    await jira(route`/rest/api/3/issue/${issueId}?fields=summary`);
+    return { base64: (await loadPhoto(issueId, photoId)) ?? null };
+  } catch (e) {
+    console.error('panel photo', e);
+    return { base64: null };
+  }
+});
 
 change('start', async (s, { setup, fixNote, confirmQuantityMismatch }, meta, issueId) => {
   let detection = null;

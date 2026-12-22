@@ -578,7 +578,7 @@ function auditHistoryView(state) {
     mismatch && h('p', { class: 'notice small' },
       `Shipment summary listed ${n(mismatch.detectedQuantity)} pieces. Confirmed order quantity: ${n(mismatch.enteredQuantity)} pieces (confirmed by ${mismatch.confirmedBy} on ${new Date(mismatch.confirmedAt).toLocaleString()}).`),
     older.length > 0 && h('ol', { class: 'list' }, older.map((r) => h('li', {}, h('div', {}, `Inspection ${r.no}: failed, ${overLimit(r, r.counts, r.broken)}`,
-      h('div', { class: 'muted small' }, `Then fixed: ${state.rounds[r.no].fixNote}`))))));
+      h('div', { class: 'muted small' }, `Then fixed: ${state.rounds[r.no]?.fixNote ?? 'Re-inspected'}`))))));
 }
 
 function render() {
