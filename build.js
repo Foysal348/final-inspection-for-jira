@@ -1,7 +1,7 @@
 import { build } from 'esbuild';
 import { cpSync, rmSync } from 'node:fs';
 
-for (const name of ['panel', 'admin']) {
+for (const name of ['panel', 'admin', 'dashboard']) {
   const out = `static/${name}/build`;
   rmSync(out, { recursive: true, force: true });
   cpSync(`static/${name}/public`, out, { recursive: true });

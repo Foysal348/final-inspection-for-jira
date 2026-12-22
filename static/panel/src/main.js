@@ -1,10 +1,13 @@
 import { invoke, router, view } from '@forge/bridge';
 import { prepare, samplePhoto, paint } from '../../shared/photo.js';
 import { h } from '../../shared/dom.js';
+import { icon } from '../../shared/icons.js';
 
 const app = document.getElementById('app');
 const ui = {
   data: null, busy: false, error: '', photoId: null, draft: null, severity: 'major', type: '', piece: '', form: {},
+  detectedQuantity: null, detection: null, lotTouched: false, confirmedMismatch: null,
+  zoom: 1, panX: 0, panY: 0,
   prevMeters: {}, prevResult: null, justPinned: false, draftJustOpened: false,
   lastDefectId: null, lastCartonId: null, spotlightId: null, copyTimer: null,
 };
@@ -21,10 +24,23 @@ async function run(work) {
   try { await work(); } catch (e) { console.error(e); ui.error = 'That did not go through. Check your connection and try again.'; await reload(); }
   ui.busy = false; render();
 }
-const reload = async () => { try { ui.data = await invoke('load'); } catch { /* keep what is on screen */ } };
+const reload = async () => {
+  try {
+    const next = await invoke('load');
+    ui.data = next;
+    if (next.detection !== undefined) ui.detection = next.detection;
+    if (next.detectedQuantity !== undefined) ui.detectedQuantity = next.detectedQuantity;
+    if (!ui.lotTouched && !ui.form.lot && Number.isInteger(ui.detectedQuantity)) ui.form.lot = String(ui.detectedQuantity);
+  } catch { /* keep what is on screen */ }
+};
 async function send(name, payload = {}) {
   const next = await invoke(name, { ...payload, rev: ui.data.state.rev });
   ui.data = next; ui.error = next.error ?? '';
+  if (next.detection !== undefined) ui.detection = next.detection;
+  if (next.detectedQuantity !== undefined) {
+    if (next.detectedQuantity !== ui.detectedQuantity) ui.confirmedMismatch = null;
+    ui.detectedQuantity = next.detectedQuantity;
+  }
   return !next.error;
 }
 const round = () => ui.data.state.rounds.at(-1) ?? null;
@@ -55,16 +71,76 @@ function choose(label, key, options, initial) {
     options.map(([value, text]) => h('option', { value, selected: value === ui.form[key] }, text))));
 }
 
+function parsedMismatch(raw) {
+  const entered = Number(raw);
+  if (!Number.isInteger(ui.detectedQuantity) || !raw || !Number.isInteger(entered) || entered < 2) return null;
+  return entered !== ui.detectedQuantity ? entered : null;
+}
+
+function isMismatchConfirmed(entered) {
+  return Boolean(
+    ui.confirmedMismatch
+    && ui.confirmedMismatch.detectedQuantity === ui.detectedQuantity
+    && ui.confirmedMismatch.enteredQuantity === entered,
+  );
+}
+
 function setupView() {
+  ui.form.lot ??= Number.isInteger(ui.detectedQuantity) ? String(ui.detectedQuantity) : '';
   const start = (e) => {
     e.preventDefault();
     const f = ui.form;
-    run(() => send('start', { setup: { supplier: f.supplier, lotSize: Number(f.lot), cartonCount: Number(f.cartons), level: f.level, majorAql: Number(f.major), minorAql: Number(f.minor) } }));
+    run(async () => {
+      const ok = await send('start', {
+        setup: { supplier: f.supplier, lotSize: Number(f.lot), cartonCount: Number(f.cartons), level: f.level, majorAql: Number(f.major), minorAql: Number(f.minor) },
+        confirmQuantityMismatch: ui.confirmedMismatch,
+      });
+      if (ok) ui.confirmedMismatch = null;
+    });
   };
   const aql = ['0.65', '1', '1.5', '2.5', '4', '6.5'].map((v) => [v, v]);
   const level = ui.form.level ?? 'II';
   const major = ui.form.major ?? '2.5';
   const minor = ui.form.minor ?? '4';
+  const mismatchBox = h('div', { class: 'stack' });
+  const submitBtn = h('button', { class: 'primary', type: 'submit', disabled: ui.busy }, ui.busy ? 'Picking cartons…' : 'Start inspection');
+
+  const syncMismatch = () => {
+    const entered = parsedMismatch(ui.form.lot);
+    if (entered === null) {
+      ui.confirmedMismatch = null;
+      mismatchBox.replaceChildren();
+      submitBtn.disabled = ui.busy;
+      return;
+    }
+    const confirmed = isMismatchConfirmed(entered);
+    const check = h('input', {
+      type: 'checkbox',
+      checked: confirmed,
+      disabled: ui.busy,
+      onchange: (e) => {
+        ui.confirmedMismatch = e.target.checked ? { detectedQuantity: ui.detectedQuantity, enteredQuantity: entered } : null;
+        submitBtn.disabled = ui.busy || !isMismatchConfirmed(entered);
+      },
+    });
+    mismatchBox.replaceChildren(
+      h('div', { class: 'notice stack', role: 'alert' },
+        h('p', {}, `This shipment lists ${n(ui.detectedQuantity)} pieces, but you entered ${n(entered)}. Please verify the order quantity.`),
+        h('label', { class: 'confirm-row' }, check, h('span', {}, `I verified the order quantity is ${n(entered)} pieces and want to record this difference in the audit history.`))),
+    );
+    submitBtn.disabled = ui.busy || !confirmed;
+  };
+  syncMismatch();
+
+  const lotInput = h('input', {
+    type: 'number', min: 2, step: 1, required: true, placeholder: 'e.g. 3000', value: ui.form.lot,
+    oninput: (e) => { ui.lotTouched = true; ui.form.lot = e.target.value; ui.confirmedMismatch = null; syncMismatch(); },
+  });
+  const lotLabel = h('label', {},
+    'Order quantity (pieces)',
+    lotInput,
+    Number.isInteger(ui.detectedQuantity) && h('span', { class: 'small muted' }, `Detected ${n(ui.detectedQuantity)} from shipment summary`));
+
   const details = h('details', { open: !!ui.form.advancedOpen, ontoggle: (e) => { ui.form.advancedOpen = e.target.open; } },
     h('summary', { class: 'muted small' }, `Sampling standard: level ${level}, AQL ${major} major, ${minor} minor`),
     h('div', { class: 'form' },
@@ -73,12 +149,63 @@ function setupView() {
   return h('form', { class: 'stack', onsubmit: start },
     h('h2', {}, 'Inspect this shipment before it leaves'),
     h('p', { class: 'muted' }, 'Enter what was ordered. The app works out how many pieces to check and picks the cartons at random.'),
+    ui.detection?.error && h('p', { class: 'notice small', role: 'alert' }, ui.detection.error),
     h('div', { class: 'form' },
-      field('Order quantity (pieces)', 'lot', { type: 'number', min: 2, step: 1, required: true, placeholder: '3000' }, ''),
-      field('Number of cartons', 'cartons', { type: 'number', min: 1, max: 5000, step: 1, required: true, placeholder: '60' }, ''),
+      lotLabel,
+      field('Number of cartons', 'cartons', { type: 'number', min: 1, max: 5000, step: 1, required: true, placeholder: 'e.g. 60' }, ''),
       field('Supplier (optional)', 'supplier', { type: 'text', maxLength: 80, placeholder: 'Northwind Apparel' }, '')),
+    mismatchBox,
     details,
-    h('div', {}, h('button', { class: 'primary', type: 'submit', disabled: ui.busy }, ui.busy ? 'Picking cartons…' : 'Start inspection')));
+    h('div', {}, submitBtn));
+}
+
+function stepperView(r) {
+  const steps = ['Shipment details', 'Sample selection', 'Inspection', 'Defect recording', 'Final result'];
+  let activeIdx = 0;
+  if (r) {
+    if (r.result) activeIdx = 4;
+    else if (r.photos.length > 0 || r.defects.length > 0) activeIdx = 3;
+    else activeIdx = 2;
+  }
+  return h('ol', { class: 'panel-stepper', 'aria-label': 'Inspection progress steps' },
+    steps.map((label, i) => {
+      const done = r?.result ? i <= 4 : i < activeIdx;
+      const active = !r?.result && i === activeIdx;
+      return h('li', { class: `pstep ${done ? 'is-done' : active ? 'is-active' : ''}` },
+        h('span', { class: 'pstep-dot' }, done ? '✓' : String(i + 1)),
+        h('span', { class: 'pstep-label' }, label));
+    }));
+}
+
+function progressRingSvg(inspected, total) {
+  const pct = total > 0 ? Math.min(100, Math.round((inspected / total) * 100)) : 0;
+  const r = 18;
+  const c = 2 * Math.PI * r;
+  const len = (pct / 100) * c;
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 44 44');
+  svg.setAttribute('class', 'ring-svg');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', `${pct}% inspected`);
+  const bg = document.createElementNS(ns, 'circle');
+  bg.setAttribute('cx', '22'); bg.setAttribute('cy', '22'); bg.setAttribute('r', String(r));
+  bg.setAttribute('fill', 'none'); bg.setAttribute('stroke', 'var(--line)'); bg.setAttribute('stroke-width', '4');
+  svg.appendChild(bg);
+  const fg = document.createElementNS(ns, 'circle');
+  fg.setAttribute('cx', '22'); fg.setAttribute('cy', '22'); fg.setAttribute('r', String(r));
+  fg.setAttribute('fill', 'none'); fg.setAttribute('stroke', pct === 100 ? 'var(--good)' : 'var(--brand)'); fg.setAttribute('stroke-width', '4');
+  fg.setAttribute('stroke-linecap', 'round');
+  fg.setAttribute('stroke-dasharray', `${len} ${c - len}`);
+  fg.setAttribute('transform', 'rotate(-90 22 22)');
+  fg.setAttribute('class', 'ring-fg');
+  svg.appendChild(fg);
+  const txt = document.createElementNS(ns, 'text');
+  txt.setAttribute('x', '22'); txt.setAttribute('y', '25'); txt.setAttribute('text-anchor', 'middle');
+  txt.setAttribute('class', 'ring-txt');
+  txt.textContent = `${pct}%`;
+  svg.appendChild(txt);
+  return svg;
 }
 
 function meters(r, counts) {
@@ -96,19 +223,26 @@ function meters(r, counts) {
       el.style.left = `${(accept / reject) * 100}%`;
       return el;
     })() : null;
+    const remaining = Math.max(0, accept - counts[s]);
+    const allowance = counts[s] >= reject ? 'Over AQL limit' : remaining === 0 ? 'At limit — next fails' : `${remaining} remaining before limit`;
     return h('div', { class: `meter ${stateCls}` },
       h('div', { class: 'row between' }, h('span', {}, title(s)), h('span', { class: 'count num' }, `${counts[s]} of ${accept} allowed`)),
-      h('div', { class: 'track' }, fill, notch));
+      h('div', { class: 'track' }, fill, notch),
+      h('span', { class: 'muted small' }, allowance));
   }));
 }
 
 function cartonsView(r) {
   const doneCount = r.cartons.filter((c) => c.done).length;
   const allDone = doneCount === r.cartons.length;
+  const totalCartons = ui.data.state.setup?.cartonCount ?? r.cartons.length;
+  const baseCartons = Math.min(Math.ceil(Math.sqrt(totalCartons)), r.plan.sampleSize);
+  const extraCartons = Math.max(0, r.cartons.length - baseCartons);
   return h('section', { class: 'stack' },
     h('div', { class: 'row between' },
-      h('h3', {}, `Open these ${r.cartons.length} cartons`),
+      h('h3', { class: 'num' }, `${r.cartons.length} of ${n(totalCartons)} cartons selected`),
       h('span', { class: `pill num ${allDone ? 'good' : ''}` }, `${doneCount} / ${r.cartons.length} checked`)),
+    extraCartons > 0 && h('p', { class: 'muted small' }, `Started with ${baseCartons} random cartons (√${n(totalCartons)}), then added ${extraCartons} more because the initial cartons did not hold enough pieces to reach the ${r.plan.sampleSize}-piece sample.`),
     h('p', { class: 'muted small' }, 'Tick a carton when every piece listed for it has been checked.'),
     h('div', { class: 'cartons' }, r.cartons.map((c) => h('label', { class: `carton ${c.done ? 'done' : ''} ${ui.busy ? 'disabled' : ''} ${c.id === ui.lastCartonId ? 'carton-pop' : ''}` },
       h('input', {
@@ -145,8 +279,11 @@ function photoCanvas(r, open) {
       : h('div', { class: 'photo-skeleton muted small' }, 'Loading photo…'));
   }
   const canvas = h('canvas', { role: 'img', 'aria-label': 'Photo of the goods with defects marked' });
-  const box = h('div', { class: `photo ${open ? 'open' : ''}` }, canvas);
   paint(canvas, bitmaps.get(id));
+  const stage = h('div', { class: 'zoom-stage' }, canvas);
+  stage.style.transform = `translate(${ui.panX}px, ${ui.panY}px) scale(${ui.zoom})`;
+  stage.style.transformOrigin = 'center center';
+  const box = h('div', { class: `photo ${open ? 'open' : ''} ${ui.zoom > 1 ? 'zoomable' : ''}` }, stage);
   if (open) canvas.addEventListener('click', (e) => {
     if (ui.busy) return;
     const b = canvas.getBoundingClientRect();
@@ -160,14 +297,14 @@ function photoCanvas(r, open) {
   r.defects.forEach((d, i) => {
     if (d.photoId !== id) return;
     const extraCls = [d.severity, d.id === ui.lastDefectId ? 'pin-new' : '', d.id === ui.spotlightId ? 'is-spotlight' : ''].filter(Boolean).join(' ');
-    box.append(pin(i + 1, extraCls, d.x, d.y, {
+    stage.append(pin(i + 1, extraCls, d.x, d.y, {
       'data-defect-id': d.id,
       title: `${d.type} (${d.severity}, piece ${d.piece})`,
       onmouseenter: () => highlightDefect(d.id, true),
       onmouseleave: () => highlightDefect(d.id, false),
     }));
   });
-  if (ui.draft) box.append(pin('+', `draft ${ui.justPinned ? 'pin-new' : ''}`, ui.draft.x, ui.draft.y));
+  if (ui.draft) stage.append(pin('+', `draft ${ui.justPinned ? 'pin-new' : ''}`, ui.draft.x, ui.draft.y));
   if (open && !ui.draft) box.append(h('span', { class: 'photo-hint' }, 'Tap anywhere on the photo to mark a defect'));
   return box;
 }
@@ -205,15 +342,40 @@ function upload(source) {
 }
 
 function photoView(r, open) {
-  if (!r.photos.some((p) => p.id === ui.photoId)) { ui.photoId = r.photos.at(-1)?.id ?? null; ui.draft = null; }
+  if (!r.photos.some((p) => p.id === ui.photoId)) { ui.photoId = r.photos.at(-1)?.id ?? null; ui.draft = null; ui.zoom = 1; ui.panX = 0; ui.panY = 0; }
   const file = h('input', { type: 'file', accept: 'image/*', class: 'hidden', onchange: (e) => { const f = e.target.files[0]; if (f) upload(() => createImageBitmap(f)); } });
   const add = open && h('div', { class: 'row' }, file, button('Add photo', () => file.click()), button('Use a sample photo', () => upload(samplePhoto), { class: 'link' }));
-  if (!r.photos.length) return open ? h('div', { class: 'empty' }, h('strong', {}, 'Found a defect? Add a photo of the piece.'), h('span', { class: 'muted small' }, 'Then tap the spot on the photo to mark it.'), add) : h('p', { class: 'muted' }, 'No photos were needed.');
-  const current = r.photos.find((p) => p.id === ui.photoId);
-  return h('div', { class: 'stack' }, photoCanvas(r, open),
+  const bindDrop = (el) => {
+    if (!open) return el;
+    el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('drop-active'); });
+    el.addEventListener('dragleave', () => el.classList.remove('drop-active'));
+    el.addEventListener('drop', (e) => {
+      e.preventDefault(); el.classList.remove('drop-active');
+      const f = e.dataTransfer?.files?.[0];
+      if (f && f.type.startsWith('image/')) upload(() => createImageBitmap(f));
+    });
+    return el;
+  };
+  if (!r.photos.length) return open ? bindDrop(h('div', { class: 'empty' }, icon('upload', 22), h('strong', {}, 'Found a defect? Add or drop a photo here.'), h('span', { class: 'muted small' }, 'Drag & drop a JPG/PNG or choose a file, then tap the defect spot.'), add)) : h('p', { class: 'muted' }, 'No photos were needed.');
+  const currentIdx = r.photos.findIndex((p) => p.id === ui.photoId);
+  const current = r.photos[currentIdx];
+  const stepPhoto = (delta) => {
+    const next = r.photos[(currentIdx + delta + r.photos.length) % r.photos.length];
+    ui.photoId = next.id; ui.draft = null; ui.zoom = 1; ui.panX = 0; ui.panY = 0; render();
+  };
+  const zoomControls = h('div', { class: 'row between small' },
+    h('div', { class: 'row', style: 'gap: 4px;' },
+      h('button', { type: 'button', class: 'chip', disabled: ui.zoom <= 1, title: 'Zoom out', onclick: () => { ui.zoom = Math.max(1, +(ui.zoom - 0.5).toFixed(1)); if (ui.zoom === 1) { ui.panX = 0; ui.panY = 0; } render(); } }, icon('zoomOut', 13)),
+      h('span', { class: 'muted num' }, `${Math.round(ui.zoom * 100)}%`),
+      h('button', { type: 'button', class: 'chip', disabled: ui.zoom >= 3, title: 'Zoom in', onclick: () => { ui.zoom = Math.min(3, +(ui.zoom + 0.5).toFixed(1)); render(); } }, icon('zoomIn', 13))),
+    r.photos.length > 1 && h('div', { class: 'row', style: 'gap: 4px;' },
+      h('button', { type: 'button', class: 'chip', title: 'Previous photo', onclick: () => stepPhoto(-1) }, icon('chevronLeft', 13)),
+      h('span', { class: 'muted num' }, `${currentIdx + 1} / ${r.photos.length}`),
+      h('button', { type: 'button', class: 'chip', title: 'Next photo', onclick: () => stepPhoto(1) }, icon('chevronRight', 13))));
+  return bindDrop(h('div', { class: 'stack' }, photoCanvas(r, open), zoomControls,
     current.similarTo && h('p', { class: 'notice small' }, 'This photo looks very similar to an earlier one. Check that it shows a different piece.'),
-    r.photos.length > 1 && h('div', { class: 'row' }, r.photos.map((p, i) => button(`Photo ${i + 1}`, () => { ui.photoId = p.id; ui.draft = null; render(); }, { 'aria-pressed': String(p.id === ui.photoId), class: p.id === ui.photoId ? 'primary' : '' }))),
-    add);
+    r.photos.length > 1 && h('div', { class: 'row' }, r.photos.map((p, i) => button(`Photo ${i + 1}`, () => { ui.photoId = p.id; ui.draft = null; ui.zoom = 1; ui.panX = 0; ui.panY = 0; render(); }, { 'aria-pressed': String(p.id === ui.photoId), class: p.id === ui.photoId ? 'primary' : '' }))),
+    add));
 }
 
 function defectForm(r) {
@@ -275,10 +437,12 @@ function openView(r) {
   const failed = live.result === 'FAIL';
   const flipped = ui.prevResult && ui.prevResult !== live.result;
   ui.prevResult = live.result;
-  const heading = failed ? 'Over the limit: this shipment fails' : live.result === 'PASS' ? 'All pieces checked, within limits' : `${live.inspected} of ${r.plan.sampleSize} pieces checked`;
+  const totalCartons = ui.data.state.setup?.cartonCount ?? r.cartons.length;
+  const remaining = Math.max(0, r.plan.sampleSize - live.inspected);
+  const heading = failed ? 'Over the limit: this shipment fails' : live.result === 'PASS' ? 'All pieces checked — ready to close' : `${live.inspected} of ${r.plan.sampleSize} pieces checked`;
   const detail = failed ? `Too many defective pieces: ${overLimit(r, live.counts, live.broken)}. Close the inspection to record the result.`
-    : live.result === 'PASS' ? 'Close the inspection to release the shipment.'
-      : `${n(r.plan.lotSize)} pieces ordered, so check ${r.plan.sampleSize} from ${r.cartons.length} cartons. The ticket cannot move on until this is done.`;
+    : live.result === 'PASS' ? 'All sampled pieces are within AQL limits. Close the inspection so Jira confirms and seals the PASS verdict.'
+      : `${remaining} piece${remaining === 1 ? '' : 's'} remaining before inspection completion (${n(r.plan.lotSize)} pieces ordered, ${r.cartons.length} of ${n(totalCartons)} cartons selected).`;
   const needsPace = live.result === 'PASS' && live.tooFast;
   const paceReady = !needsPace || (ui.form.pace ?? '').trim().length >= 10;
   const closeLabel = ui.busy ? 'Closing…' : failed ? 'Close as failed' : live.result === 'PASS' ? 'Close as passed' : 'Close inspection';
@@ -290,7 +454,7 @@ function openView(r) {
   return [
     h('div', { class: `verdict ${live.result} ${flipped ? 'verdict-flip' : ''}` },
       h('div', { class: 'row between' },
-        h('div', { class: 'verdict-title' }, h('span', { class: `beacon ${beaconCls}` }), h('h2', { class: 'num' }, heading)),
+        h('div', { class: 'verdict-title' }, progressRingSvg(live.inspected, r.plan.sampleSize), h('div', {}, h('h2', { class: 'num' }, heading))),
         closeBtn),
       h('p', {}, detail),
       needsPace && h('label', {}, 'That was very quick. How were the pieces checked?',
@@ -345,12 +509,15 @@ function closedView(r) {
   ];
 }
 
-function historyView(rounds) {
-  const older = rounds.slice(0, -1);
-  if (!older.length) return null;
-  return h('section', { class: 'stack' }, h('h3', {}, 'Earlier inspections'),
-    h('ol', { class: 'list' }, older.map((r) => h('li', {}, h('div', {}, `Inspection ${r.no}: failed, ${overLimit(r, r.counts, r.broken)}`,
-      h('div', { class: 'muted small' }, `Then fixed: ${rounds[r.no].fixNote}`))))));
+function auditHistoryView(state) {
+  const mismatch = state.setup?.quantityMismatch ?? state.rounds[0]?.quantityMismatch;
+  const older = state.rounds.slice(0, -1);
+  if (!older.length && !mismatch) return null;
+  return h('section', { class: 'stack' }, h('h3', {}, 'Inspection audit history'),
+    mismatch && h('p', { class: 'notice small' },
+      `Shipment summary listed ${n(mismatch.detectedQuantity)} pieces. Confirmed order quantity: ${n(mismatch.enteredQuantity)} pieces (confirmed by ${mismatch.confirmedBy} on ${new Date(mismatch.confirmedAt).toLocaleString()}).`),
+    older.length > 0 && h('ol', { class: 'list' }, older.map((r) => h('li', {}, h('div', {}, `Inspection ${r.no}: failed, ${overLimit(r, r.counts, r.broken)}`,
+      h('div', { class: 'muted small' }, `Then fixed: ${state.rounds[r.no].fixNote}`))))));
 }
 
 function render() {
@@ -366,8 +533,9 @@ function render() {
     ui.error && h('p', { class: 'notice', role: 'alert' }, ui.error),
     ui.data.state.demo && h('p', { class: 'muted small' }, 'Demo shipment: the records below are made-up examples.'),
     !ui.data.intact && h('p', { class: 'notice', role: 'alert' }, 'A closed inspection record was changed. The shipment stays blocked until a Jira admin reviews it.'),
+    stepperView(r),
     ...(!r ? [setupView()] : r.result ? closedView(r) : openView(r)),
-    historyView(ui.data.state.rounds),
+    auditHistoryView(ui.data.state),
   ].filter(Boolean));
   app.setAttribute('aria-busy', String(ui.busy));
   // Clear one-shot animation flags after DOM mount

@@ -22,6 +22,14 @@ modules:
       resolver:
         function: admin
       icon: resource:admin;icon.svg
+  jira:globalPage:
+    - key: qc-dashboard
+      title: Quality Control Dashboard
+      route: qc-dashboard
+      resource: dashboard
+      resolver:
+        function: dashboard
+      icon: resource:dashboard;icon.svg
   rovo:agent:
     - key: inspection-analyst
       name: Final Inspection Analyst
@@ -77,6 +85,8 @@ modules:
   function:
     - key: admin
       handler: admin.handler
+    - key: dashboard
+      handler: dashboard.handler
     - key: rovo-shipment
       handler: rovo.getShipment
     - key: rovo-blocked
@@ -92,6 +102,8 @@ resources:
     path: static/panel/build
   - key: admin
     path: static/admin/build
+  - key: dashboard
+    path: static/dashboard/build
 permissions:
   scopes:
     - storage:app

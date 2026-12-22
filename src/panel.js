@@ -1,8 +1,9 @@
 import resolverPackage from '@forge/resolver';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as rules from './core/inspection.js';
+import { extractOrderQuantity } from './core/quantity.js';
 import { loadState, saveState, loadPhoto, claimPhotoHash, releasePhotoHash, savePhotoWithState, saveFixTicket, markFixTicket, claimRevision, releaseRevision } from './store.js';
-import { canEdit, createFixTicket } from './jira.js';
+import { canEdit, createFixTicket, issueSummary } from './jira.js';
 
 const MAX_PHOTO_CHARS = 235_000; // one stored value may hold 240 KiB
 const JPEG_BASE64 = /^\/9j\/[A-Za-z0-9+/]+=*$/;
@@ -37,7 +38,7 @@ function change(name, apply) {
     } catch (e) {
       await releaseRevision(issueId, next.rev);
       if (!(e instanceof rules.RuleError)) throw e;
-      return { ...view(state), error: e.message };
+      return { ...view(state), ...(e.extra ?? {}), error: e.message };
     }
   });
 }
@@ -56,10 +57,52 @@ async function addFixTicket(state, issueId) {
   }
 }
 
-resolver.define('load', async ({ context }) => view(await loadState(context.extension.issue.id)));
+export async function detectSummaryQuantity(issueId, readSummary = issueSummary) {
+  let summary;
+  try {
+    summary = await readSummary(issueId);
+  } catch (e) {
+    console.error('summary lookup', e);
+    if (/ 40[13]:/.test(e?.message ?? '')) {
+      return { status: 'permission_denied', quantity: null, error: 'Could not verify the shipment summary because Jira denied permission to read this ticket.' };
+    }
+    return { status: 'unavailable', quantity: null, error: 'Could not verify the shipment summary from Jira right now. Please try again.' };
+  }
+  const parsed = extractOrderQuantity(summary);
+  if (parsed.quantity !== null) return { status: 'detected', quantity: parsed.quantity, matchedText: parsed.matchedText };
+  if (parsed.ambiguous) return { status: 'ambiguous', quantity: null };
+  return { status: 'none', quantity: null };
+}
+
+resolver.define('load', async ({ context }) => {
+  const issueId = context.extension.issue.id;
+  const [state, detection] = await Promise.all([loadState(issueId), detectSummaryQuantity(issueId)]);
+  return { ...view(state), detection, detectedQuantity: detection.quantity };
+});
 resolver.define('photo', async ({ payload = {}, context }) => ({ base64: (await loadPhoto(context.extension.issue.id, String(payload.id ?? ''))) ?? null }));
 
-change('start', (s, { setup, fixNote }, meta) => rules.startRound(s, { setup, fixNote, seed: randomBytes(16).toString('hex'), ...meta }));
+change('start', async (s, { setup, fixNote, confirmQuantityMismatch }, meta, issueId) => {
+  let detection = null;
+  if (s.rounds.length === 0) {
+    detection = await detectSummaryQuantity(issueId);
+    if (detection.status === 'unavailable' || detection.status === 'permission_denied') {
+      throw Object.assign(new rules.RuleError(detection.error), { extra: { detection, detectedQuantity: null } });
+    }
+  }
+  try {
+    rules.startRound(s, {
+      setup,
+      fixNote,
+      seed: randomBytes(16).toString('hex'),
+      detectedQuantity: detection?.quantity ?? null,
+      confirmQuantityMismatch: confirmQuantityMismatch && typeof confirmQuantityMismatch === 'object' ? confirmQuantityMismatch : null,
+      ...meta,
+    });
+  } catch (e) {
+    if (e instanceof rules.RuleError && detection) e.extra = { detection, detectedQuantity: detection.quantity };
+    throw e;
+  }
+});
 change('cartonDone', (s, { cartonId, done }) => rules.setCartonDone(s, { cartonId, done }));
 change('addDefect', (s, { photoId, x, y, piece, severity, type }, meta) => rules.addDefect(s, { id: randomUUID(), photoId, x, y, piece, severity, type, ...meta }));
 change('removeDefect', (s, { id }, meta) => rules.removeDefect(s, { id, ...meta }));

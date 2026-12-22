@@ -15,6 +15,7 @@ export function shipmentReport({ key, summary, state }) {
     key, summary,
     supplier: state.setup?.supplier || null,
     orderQuantity: state.setup?.lotSize ?? null,
+    ...(state.setup?.quantityMismatch && { quantityMismatch: state.setup.quantityMismatch }),
     canShip: decision.allow,
     whyBlocked: decision.reason ?? null,
     sealsIntact: sealsIntact(state),

@@ -6,6 +6,7 @@ test('the backend loads with the real Forge packages', async () => {
   const { validate } = await import('../src/gate.js');
   assert.equal(typeof handler, 'function');
   assert.equal(typeof (await import('../src/admin.js')).handler, 'function');
+  assert.equal(typeof (await import('../src/dashboard.js')).handler, 'function');
   assert.equal(typeof (await import('../src/rovo.js')).getPatterns, 'function');
   assert.equal(typeof (await import('@forge/kvs')).WhereConditions.beginsWith, 'function');
   assert.equal(typeof validate, 'function');

@@ -36,8 +36,9 @@ function splitIntoCartons(lotSize, count) {
   return Array.from({ length: count }, (_, i) => ({ id: i + 1, pieces: base + (i < extra ? 1 : 0) }));
 }
 
-export function startRound(state, { setup, fixNote, seed, by, at }) {
+export function startRound(state, { setup, fixNote, seed, by, at, detectedQuantity = null, confirmQuantityMismatch = null }) {
   const previous = lastRound(state);
+  let quantityMismatch = null;
   if (previous) {
     must(previous.result, 'An inspection is already open.');
     must(previous.result === 'FAIL', 'This shipment has already passed.');
@@ -48,8 +49,19 @@ export function startRound(state, { setup, fixNote, seed, by, at }) {
     must(whole(setup.cartonCount, 1, 5000) && setup.cartonCount <= setup.lotSize, 'Carton count must be between 1 and 5,000, and not more than the pieces.');
     const { lotSize, cartonCount, level = 'II', majorAql = 2.5, minorAql = 4.0 } = setup;
     must(majorAql <= minorAql, 'Major AQL cannot be looser (higher) than minor AQL.');
+    if (whole(detectedQuantity, 2, 5_000_000) && lotSize !== detectedQuantity) {
+      const confirmed = confirmQuantityMismatch
+        && typeof confirmQuantityMismatch === 'object'
+        && confirmQuantityMismatch.detectedQuantity === detectedQuantity
+        && confirmQuantityMismatch.enteredQuantity === lotSize;
+      must(
+        confirmed,
+        `This shipment lists ${detectedQuantity.toLocaleString('en-US')} pieces, but you entered ${lotSize.toLocaleString('en-US')}. Confirm the quantity difference before starting.`,
+      );
+      quantityMismatch = { detectedQuantity, enteredQuantity: lotSize, confirmedBy: by, confirmedAt: at };
+    }
     const supplier = String(setup.supplier ?? '').trim().slice(0, 80);
-    state.setup = { supplier, lotSize, cartonCount, level, majorAql, minorAql };
+    state.setup = { supplier, lotSize, cartonCount, level, majorAql, minorAql, ...(quantityMismatch && { quantityMismatch }) };
   }
   // The quantity is fixed by the first round: shrinking it later would shrink the sample.
   let plan;
@@ -58,7 +70,9 @@ export function startRound(state, { setup, fixNote, seed, by, at }) {
   const cartons = numberPieces(drawCartons({ cartons: splitIntoCartons(lotSize, cartonCount), sampleSize: plan.sampleSize, seed }));
   state.rounds.push({
     no: state.rounds.length + 1, plan, seed, cartons, defects: [], photos: [],
-    startedBy: by, startedAt: at, ...(previous && { fixNote: fixNote.trim().slice(0, 1000) }),
+    startedBy: by, startedAt: at,
+    ...(previous && { fixNote: fixNote.trim().slice(0, 1000) }),
+    ...(quantityMismatch && { quantityMismatch }),
   });
 }
 

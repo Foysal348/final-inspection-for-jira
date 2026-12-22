@@ -15,6 +15,11 @@ export async function canEdit(issueId) {
   return permissions?.EDIT_ISSUES?.havePermission === true;
 }
 
+export async function issueSummary(issueId) {
+  const { fields } = await jira(route`/rest/api/3/issue/${issueId}?fields=summary`);
+  return fields?.summary ?? '';
+}
+
 const paragraph = (text) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
 
 // Creates the repair ticket under the shipment (or beside it when the space has no sub-tasks).

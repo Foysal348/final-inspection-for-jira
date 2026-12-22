@@ -103,11 +103,19 @@ function demo() {
 }
 
 function render() {
+  const selectedSpace = ui.spaces?.find((s) => s.id === ui.projectId);
+  const protectedCount = (ui.workflows ?? []).reduce((sum, w) => sum + w.transitions.filter((t) => t.on).length, 0);
   app.replaceChildren(...[
     ui.busy && h('div', { class: 'busy-wrap' }, h('div', { class: 'busy-bar' }), h('p', { class: 'muted small', role: 'status' }, ui.busy)),
     ui.error && h('p', { class: 'notice', role: 'alert' }, ui.error),
-    ui.spaces ? (ui.spaces.length || ui.query ? spacePicker() : h('p', { class: 'notice' }, 'Create a Jira space for your shipments first, then come back here.')) : !ui.busy && h('div', {}, button('Try again', () => run('Loading setup…', loadSpaces))),
-    steps(), demo(),
+    selectedSpace && h('div', { class: 'row between filter-bar small' },
+      h('span', {}, h('strong', {}, `${selectedSpace.name} (${selectedSpace.key})`)),
+      h('span', { class: `pill ${protectedCount > 0 ? 'good' : ''}` }, h('span', { class: 'pill-dot' }), protectedCount > 0 ? `${protectedCount} transition${protectedCount === 1 ? '' : 's'} protected` : 'Not protected yet')),
+    ui.spaces
+      ? (ui.spaces.length || ui.query
+        ? h('div', { class: 'wizard-rail' }, spacePicker(), steps(), demo())
+        : h('p', { class: 'notice' }, 'Create a Jira space for your shipments first, then come back here.'))
+      : !ui.busy && h('div', {}, button('Try again', () => run('Loading setup…', loadSpaces))),
   ].filter(Boolean));
   ui.lastMadeKey = null;
 }
