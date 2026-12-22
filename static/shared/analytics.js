@@ -5,7 +5,7 @@ export const RISK_ORDER = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 export function countSeverities(defects) {
   const counts = { critical: 0, major: 0, minor: 0 };
   for (const d of defects ?? []) {
-    if (d.severity in counts) counts[d.severity] += 1;
+    if (d && Object.hasOwn(counts, d.severity)) counts[d.severity] += 1;
   }
   return counts;
 }
@@ -16,6 +16,9 @@ export function supplierRisk({ shipments, failed, blockedCount, firstPassRate, t
   }
   if (shipments < 2) {
     if (blockedCount > 0) return { level: 'MEDIUM', reason: `Limited sample (${shipments} shipment) — currently blocked.` };
+    if (firstPassRate !== null && firstPassRate < 100) {
+      return { level: 'MEDIUM', reason: `Limited sample (${shipments} shipment) — failed first-pass inspection (${firstPassRate}% first-pass yield).` };
+    }
     return { level: 'LOW', reason: `Limited sample (${shipments} shipment) — no failures recorded yet.` };
   }
   if (blockedCount >= 2 || (firstPassRate !== null && firstPassRate < 60)) {
@@ -51,9 +54,10 @@ export function filterByGlobalCriteria(shipments, { dateRange = 'all', customFro
     }
   }
 
+  const wantedSupplier = supplier && supplier !== 'ALL' ? String(supplier).trim().toLowerCase() : null;
   return shipments.filter((item) => {
     if (project && project !== 'ALL' && (item.projectKey ?? 'UNASSIGNED') !== project) return false;
-    if (supplier && supplier !== 'ALL' && item.supplier !== supplier) return false;
+    if (wantedSupplier && String(item.supplier ?? '').trim().toLowerCase() !== wantedSupplier) return false;
     if (minMs !== null || maxMs !== null) {
       const ts = Date.parse(item.updatedAt ?? '');
       if (!Number.isFinite(ts)) return false;
@@ -96,39 +100,42 @@ export function queryShipments(shipments, {
   pageSize = 10,
 } = {}) {
   const q = String(search ?? '').trim().toLowerCase();
+  const wantedSupplier = supplier && supplier !== 'ALL' ? String(supplier).trim().toLowerCase() : null;
   const filtered = shipments.filter((s) => {
     if (status === 'BLOCKED' && s.canShip) return false;
     if (status !== 'ALL' && status !== 'BLOCKED' && s.status !== status) return false;
-    if (supplier && supplier !== 'ALL' && s.supplier !== supplier) return false;
+    if (wantedSupplier && String(s.supplier ?? '').trim().toLowerCase() !== wantedSupplier) return false;
     if (project && project !== 'ALL' && (s.projectKey ?? 'UNASSIGNED') !== project) return false;
-    if (q && !`${s.key} ${s.summary} ${s.supplier} ${s.projectKey ?? ''}`.toLowerCase().includes(q)) return false;
+    if (q && !`${s.key ?? ''} ${s.summary ?? ''} ${s.supplier ?? ''} ${s.projectKey ?? ''}`.toLowerCase().includes(q)) return false;
     return true;
   });
 
   const dir = sortDir === 'desc' ? -1 : 1;
   const sorted = [...filtered].sort((a, b) => {
     switch (sortBy) {
-      case 'key': return dir * a.key.localeCompare(b.key, undefined, { numeric: true });
-      case 'supplier': return dir * a.supplier.localeCompare(b.supplier);
+      case 'key': return dir * String(a.key ?? '').localeCompare(String(b.key ?? ''), undefined, { numeric: true });
+      case 'supplier': return dir * String(a.supplier ?? '').localeCompare(String(b.supplier ?? ''));
       case 'status': return dir * ((STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9));
       case 'progress': {
-        const pa = a.sampleSize > 0 ? a.inspectedPieces / a.sampleSize : 0;
-        const pb = b.sampleSize > 0 ? b.inspectedPieces / b.sampleSize : 0;
+        const pa = Number(a.sampleSize) > 0 ? (Number(a.inspectedPieces) || 0) / Number(a.sampleSize) : 0;
+        const pb = Number(b.sampleSize) > 0 ? (Number(b.inspectedPieces) || 0) / Number(b.sampleSize) : 0;
         return dir * (pa - pb);
       }
-      case 'defects': return dir * (a.defectsCount - b.defectsCount);
+      case 'defects': return dir * ((Number(a.defectsCount) || 0) - (Number(b.defectsCount) || 0));
       case 'updatedAt': return dir * String(a.updatedAt ?? '').localeCompare(String(b.updatedAt ?? ''));
       default:
         return (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9)
           || String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? ''))
-          || a.key.localeCompare(b.key, undefined, { numeric: true });
+          || String(a.key ?? '').localeCompare(String(b.key ?? ''), undefined, { numeric: true });
     }
   });
 
-  const safeSize = Math.max(1, Number(pageSize) || 10);
+  const rawSize = Number(pageSize);
+  const safeSize = Number.isFinite(rawSize) && rawSize >= 1 ? Math.floor(rawSize) : 10;
   const totalItems = sorted.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / safeSize));
-  const currentPage = Math.min(Math.max(1, Number(page) || 1), totalPages);
+  const rawPage = Number(page);
+  const currentPage = Math.min(Math.max(1, Number.isFinite(rawPage) ? Math.floor(rawPage) : 1), totalPages);
   const start = (currentPage - 1) * safeSize;
   return {
     items: sorted.slice(start, start + safeSize),
@@ -163,25 +170,26 @@ export function summarizeFilteredShipments(shipments, allGallery = [], allAlerts
     else inProgressCount += 1;
 
     const r0 = s.rounds?.[0];
-    if (r0 && r0.result !== 'IN_PROGRESS') {
+    if (r0 && (r0.result === 'PASS' || r0.result === 'FAIL')) {
       firstClosed += 1;
       if (r0.result === 'PASS') firstPassed += 1;
     }
-    totalPiecesOrdered += s.lotSize;
-    totalPiecesInspected += (s.rounds ?? []).reduce((sum, r) => sum + r.inspected, 0);
+    totalPiecesOrdered += Number(s.lotSize) || 0;
+    totalPiecesInspected += (s.rounds ?? []).reduce((sum, r) => sum + (Number(r?.inspected) || 0), 0);
     if (s.fastPass) fastPassCount += 1;
     if (s.quantityMismatch) quantityMismatchCount += 1;
 
-    const allDefs = (s.rounds ?? []).flatMap((r) => r.defects ?? []);
+    const allDefs = (s.rounds ?? []).flatMap((r) => (Array.isArray(r?.defects) ? r.defects : []));
     totalDefects += allDefs.length;
     const sev = countSeverities(allDefs);
     bySeverity.critical += sev.critical;
     bySeverity.major += sev.major;
     bySeverity.minor += sev.minor;
 
-    const sKey = s.supplier.toLowerCase();
+    const supplierName = String(s.supplier ?? '').trim() || 'Unassigned supplier';
+    const sKey = supplierName.toLowerCase();
     const sup = supMap.get(sKey) ?? {
-      supplier: s.supplier, shipments: 0, passed: 0, failed: 0, inProgress: 0, tamperedCount: 0,
+      supplier: supplierName, shipments: 0, passed: 0, failed: 0, inProgress: 0, tamperedCount: 0,
       firstClosed: 0, firstPassed: 0, blockedKeys: [], shipmentRecords: [], totalDefects: 0,
       bySeverity: { critical: 0, major: 0, minor: 0 }, defectTypes: new Map(), fastPasses: 0, quantityMismatches: 0,
     };
@@ -192,7 +200,7 @@ export function summarizeFilteredShipments(shipments, allGallery = [], allAlerts
     else sup.inProgress += 1;
     if (!s.canShip) sup.blockedKeys.push(s.key);
     sup.shipmentRecords.push(s);
-    if (r0 && r0.result !== 'IN_PROGRESS') {
+    if (r0 && (r0.result === 'PASS' || r0.result === 'FAIL')) {
       sup.firstClosed += 1;
       if (r0.result === 'PASS') sup.firstPassed += 1;
     }
@@ -203,14 +211,15 @@ export function summarizeFilteredShipments(shipments, allGallery = [], allAlerts
     if (s.fastPass) sup.fastPasses += 1;
     if (s.quantityMismatch) sup.quantityMismatches += 1;
     for (const d of allDefs) {
-      const dKey = d.type.trim().toLowerCase();
-      const label = d.type.trim();
+      const label = typeof d?.type === 'string' ? d.type.trim() : '';
+      if (!label) continue;
+      const dKey = label.toLowerCase();
       sup.defectTypes.set(dKey, { label, count: (sup.defectTypes.get(dKey)?.count ?? 0) + 1 });
       const ge = defectMap.get(dKey) ?? { type: label, count: 0, bySeverity: { critical: 0, major: 0, minor: 0 }, shipments: new Set(), suppliers: new Set() };
       ge.count += 1;
-      if (d.severity in ge.bySeverity) ge.bySeverity[d.severity] += 1;
+      if (Object.hasOwn(ge.bySeverity, d.severity)) ge.bySeverity[d.severity] += 1;
       ge.shipments.add(s.key);
-      ge.suppliers.add(s.supplier);
+      ge.suppliers.add(supplierName);
       defectMap.set(dKey, ge);
     }
     supMap.set(sKey, sup);
@@ -262,6 +271,6 @@ export function summarizeFilteredShipments(shipments, allGallery = [], allAlerts
 
 export function csvCell(value) {
   const str = String(value ?? '');
-  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  const safe = /^(?:[\t\r\n]|[\s]*[=+\-@])/.test(str) ? `'${str}` : str;
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }

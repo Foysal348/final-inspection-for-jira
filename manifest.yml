@@ -54,6 +54,17 @@ modules:
         - get-shipment-inspection
         - list-blocked-shipments
         - find-defect-patterns
+        - get-supplier-quality-report
+        - get-shipment-readiness
+  rovo:mcp:
+    - key: final-inspection-mcp
+      name: Final Inspection
+      tools:
+        - get-shipment-inspection
+        - list-blocked-shipments
+        - find-defect-patterns
+        - get-supplier-quality-report
+        - get-shipment-readiness
   action:
     - key: get-shipment-inspection
       name: Get shipment inspection
@@ -71,6 +82,22 @@ modules:
       function: rovo-blocked
       actionVerb: GET
       description: Lists all currently blocked shipments the user can see, grouped by urgency (tampered seal, failed inspection, or open inspection), with the exact blocker reason and any linked fix ticket key.
+      inputs:
+        status:
+          title: Blocker status
+          type: string
+          required: false
+          description: "Optional blocker category filter: TAMPERED, FAIL, or IN_PROGRESS."
+        supplier:
+          title: Supplier
+          type: string
+          required: false
+          description: Optional supplier name filter (partial match).
+        limit:
+          title: Limit
+          type: integer
+          required: false
+          description: Maximum number of blocked shipments to return (1 to 50, default 25).
     - key: find-defect-patterns
       name: Find defect patterns
       function: rovo-patterns
@@ -82,6 +109,33 @@ modules:
           type: string
           required: false
           description: Only count shipments from this supplier. Leave empty for all suppliers.
+    - key: get-supplier-quality-report
+      name: Get supplier quality report
+      function: rovo-supplier
+      actionVerb: GET
+      description: Returns a supplier quality scorecard across visible shipments with first-pass yield, latest pass rate, re-inspection frequency, defect breakdown, and sample-aware risk rating.
+      inputs:
+        supplier:
+          title: Supplier
+          type: string
+          required: true
+          description: Supplier name (exact or partial match), for example Northwind Apparel.
+        dateRange:
+          title: Date range
+          type: string
+          required: false
+          description: "Optional filter window: 7d, 30d, 90d, or all (default all)."
+    - key: get-shipment-readiness
+      name: Get shipment readiness
+      function: rovo-readiness
+      actionVerb: GET
+      description: Checks whether a shipment meets ISO 2859-1 AQL release criteria, returning critical/major/minor counts vs limits, seal status, fix tickets, and next steps. Read-only.
+      inputs:
+        shipmentKey:
+          title: Shipment key
+          type: string
+          required: true
+          description: Jira issue key of the shipment, for example SHIP-6.
   function:
     - key: admin
       handler: admin.handler
@@ -93,6 +147,10 @@ modules:
       handler: rovo.getBlocked
     - key: rovo-patterns
       handler: rovo.getPatterns
+    - key: rovo-supplier
+      handler: rovo.getSupplierQuality
+    - key: rovo-readiness
+      handler: rovo.getReadiness
     - key: panel
       handler: panel.handler
     - key: gate
@@ -110,7 +168,18 @@ permissions:
     - read:jira-work
     - write:jira-work
     - manage:jira-configuration
+    - read:graph:issue:jira
+    - read:graph:user:atlassian
 app:
+  rovo:
+    tag: finalqc
+    description: Read-only ISO 2859-1 shipment inspection, blocker, defect pattern, and supplier quality tools.
+    keywords:
+      - aql
+      - inspection
+      - quality
+      - shipment
+      - qa
   runtime:
     name: nodejs26.x
     memoryMB: 256

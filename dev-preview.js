@@ -6,6 +6,7 @@ import { build } from 'esbuild';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import * as rules from './src/core/inspection.js';
+import { buildImpactGraph } from './src/core/graph.js';
 
 const bridge = { name: 'bridge', setup(b) {
   b.onResolve({ filter: /^@forge\/bridge$/ }, () => ({ path: 'bridge', namespace: 'mock' }));
@@ -59,7 +60,11 @@ const backend = { name: 'backend', setup(b) {
         const ids = parsed.issueIdsOrKeys ?? [];
         return { issues: ids.map((id) => __issues.get(String(id))).filter(Boolean) };
       }
-      if (o) return { id: '999', key: 'SHIP-999' };
+      if (o) {
+        const created = { id: '999', key: 'SHIP-999', fields: { summary: 'Corrective fix ticket', project: { id: '1', key: 'SHIP' } } };
+        __issues.set(created.id, created);
+        return { id: created.id, key: created.key };
+      }
       if (path.includes('mypermissions')) return { permissions: { EDIT_ISSUES: { havePermission: true } } };
       if (path.includes('/project/')) return { issueTypes: [{ id: '1', name: 'Task' }, { id: '2', name: 'Sub-task', subtask: true }] };
       const id = path.split('/issue/')[1]?.split('?')[0];
@@ -219,17 +224,32 @@ FIXTURES.forEach(([proj, supplier, product, lotSize, cartonCount, daysAgo, mode]
 const PORT = Number(process.env.PORT) || 4178;
 createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
+  const { pathname } = url;
   const issue = { id: url.searchParams.get('issue') ?? new URL(req.headers.referer ?? 'http://localhost/').searchParams.get('issue') ?? '1' };
-  if (req.url === '/invoke' || req.url === '/invoke-dashboard') {
+  if (pathname === '/invoke' || pathname === '/invoke-dashboard') {
     let body = ''; for await (const c of req) body += c;
     const { name, payload } = JSON.parse(body);
-    const target = req.url === '/invoke-dashboard' ? dashboardHandler : handler;
+    if (pathname === '/invoke-dashboard' && name === 'impactGraph') {
+      try {
+        const overview = await dashboardHandler.overview({ payload: {}, context: { accountId: 'me', extension: { issue } } });
+        const graph = buildImpactGraph({
+          shipments: overview?.shipments ?? [],
+          focusKey: payload?.focusKey ?? null,
+          source: 'local-preview-fixture',
+          note: 'Local preview uses fixture shipments and relationships; production queries Atlassian Teamwork Graph as the signed-in user.',
+        });
+        res.end(JSON.stringify(graph));
+      } catch (e) { console.error(e); res.writeHead(500).end(e.message); }
+      return;
+    }
+    const target = pathname === '/invoke-dashboard' ? dashboardHandler : handler;
     try { res.end(JSON.stringify(await target[name]({ payload, context: { accountId: 'me', extension: { issue } } }))); } catch (e) { console.error(e); res.writeHead(500).end(e.message); }
-  } else if (req.url.startsWith('/gate')) res.end(JSON.stringify(await validate({ issue })));
-  else if (req.url === '/dashboard/main.js') res.setHeader('content-type', 'text/javascript').end(dashPage);
-  else if (req.url === '/dashboard/style.css' || req.url === '/style.css') res.setHeader('content-type', 'text/css').end(readFileSync('static/shared/style.css'));
-  else if (req.url === '/dashboard' || req.url === '/dashboard/') res.setHeader('content-type', 'text/html').end(readFileSync('static/dashboard/public/index.html').toString().replace('./style.css', '/dashboard/style.css').replace('./main.js', '/dashboard/main.js'));
-  else if (req.url === '/main.js') res.setHeader('content-type', 'text/javascript').end(panelPage);
+  } else if (pathname.startsWith('/gate')) res.end(JSON.stringify(await validate({ issue })));
+  else if (pathname === '/dashboard/main.js') res.setHeader('content-type', 'text/javascript').end(dashPage);
+  else if (pathname === '/icon.svg' || pathname === '/dashboard/icon.svg' || pathname === '/favicon.ico') res.setHeader('content-type', 'image/svg+xml').end(readFileSync('static/dashboard/public/icon.svg'));
+  else if (pathname === '/dashboard/style.css' || pathname === '/style.css') res.setHeader('content-type', 'text/css').end(readFileSync('static/shared/style.css'));
+  else if (pathname === '/dashboard' || pathname === '/dashboard/') res.setHeader('content-type', 'text/html').end(readFileSync('static/dashboard/public/index.html').toString().replace('./icon.svg', '/dashboard/icon.svg').replace('./style.css', '/dashboard/style.css').replace('./main.js', '/dashboard/main.js'));
+  else if (pathname === '/main.js') res.setHeader('content-type', 'text/javascript').end(panelPage);
   else res.setHeader('content-type', 'text/html').end(readFileSync('static/panel/public/index.html'));
 }).listen(PORT, '127.0.0.1', () => {
   console.log(`Panel preview:     http://localhost:${PORT}`);

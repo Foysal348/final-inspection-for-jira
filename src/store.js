@@ -12,7 +12,10 @@ function fits(state) {
   if (Buffer.byteLength(JSON.stringify(state), 'utf8') > MAX_STATE_BYTES) throw new RuleError('This inspection record is full. Remove some defects or close the inspection.');
   return state;
 }
+export const fitsState = fits;
 export const saveState = (issueId, state) => kvs.set(stateKey(issueId), fits(state));
+
+const isAlreadyExistsError = (e) => /ALREADY_EXISTS|FAIL_IF_EXISTS|already exists/i.test(`${e?.code ?? ''} ${e?.name ?? ''} ${e?.message ?? ''}`);
 
 const revKey = (issueId, rev) => `rev:${issueId}:${rev}`;
 export async function claimRevision(issueId, rev) {
@@ -20,7 +23,7 @@ export async function claimRevision(issueId, rev) {
     await kvs.set(revKey(issueId, rev), 1, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 5, unit: 'MINUTES' } });
     return true;
   } catch (e) {
-    if (await kvs.get(revKey(issueId, rev)) !== undefined) return false;
+    if (isAlreadyExistsError(e) || await kvs.get(revKey(issueId, rev)) !== undefined) return false;
     throw e;
   }
 }
@@ -34,6 +37,11 @@ export async function claimPhotoHash(sha256, issueId) {
   } catch (e) {
     const owner = await kvs.get(hashKey(sha256));
     if (owner !== undefined) return { claimed: false, owner: String(owner) };
+    if (isAlreadyExistsError(e)) {
+      // Narrow rollback race: prior claimant released between set() and get(); retry once.
+      await kvs.set(hashKey(sha256), String(issueId), { keyPolicy: 'FAIL_IF_EXISTS' });
+      return { claimed: true, owner: String(issueId) };
+    }
     throw e;
   }
 }
@@ -53,6 +61,12 @@ export const savePhotoWithState = (issueId, state, photoId, sha256, base64) => k
   .set(stateKey(issueId), fits(state))
   .set(photoKey(issueId, photoId), base64)
   .set(hashKey(sha256), String(issueId))
+  .execute();
+
+// Demo photos never write to the global photohash index, so they cannot overwrite real photo ownership.
+export const saveDemoPhotoWithState = (issueId, state, photoId, base64) => kvs.transact()
+  .set(stateKey(issueId), fits(state))
+  .set(photoKey(issueId, photoId), base64)
   .execute();
 
 // Newest storage reads can lag by a moment here; only reports use this, never the gate.

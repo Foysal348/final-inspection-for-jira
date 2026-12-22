@@ -87,7 +87,12 @@ function demo() {
     for (let index = 0; index < demos.length; index += 1) {
       ui.demoStep = index;
       ui.busy = `Creating example ${index + 1} of ${demos.length}…`; render();
-      const base64 = demos[index].photo ? (await prepare(await samplePhoto())).base64 : undefined;
+      let base64;
+      if (demos[index].photo) {
+        const prepared = await prepare(await samplePhoto());
+        base64 = prepared.base64;
+        prepared.bitmap?.close?.();
+      }
       const { key } = await ask('demo', { projectId: ui.projectId, index, base64 });
       ui.lastMadeKey = key;
       ui.made.push({ key, summary: demos[index].summary }); render();

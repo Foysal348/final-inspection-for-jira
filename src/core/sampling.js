@@ -21,6 +21,7 @@ function below(stream, n) {
 // (more if needed to reach the sample size) and spreads the sample evenly.
 export function drawCartons({ cartons, sampleSize, seed }) {
   if (!seed) throw new Error('A seed is required');
+  if (!Number.isInteger(sampleSize) || sampleSize < 1) throw new RangeError('Sample size must be a whole number of 1 or more');
   if (new Set(cartons.map((c) => c.id)).size !== cartons.length) throw new RangeError('Carton ids must be unique');
   if (cartons.some((c) => !Number.isInteger(c.pieces) || c.pieces < 1)) throw new RangeError('Each carton needs at least 1 piece');
   const total = cartons.reduce((sum, c) => sum + c.pieces, 0);

@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { jira, createFixTicket } from './jira.js';
 import { DEMO, buildDemo } from './core/demo.js';
 import { lastRound } from './core/inspection.js';
-import { savePhotoWithState, saveState, saveFixTicket, markFixTicket } from './store.js';
+import { saveDemoPhotoWithState, saveState, saveFixTicket, markFixTicket } from './store.js';
 
 const Resolver = resolverPackage.default ?? resolverPackage;
 const resolver = new Resolver();
@@ -25,13 +25,13 @@ function answer(name, work, fallback = 'Jira did not accept that. Try again, or 
 async function workflowsOf(projectId) {
   const { issueTypes = [] } = await jira(route`/rest/api/3/project/${projectId}`);
   const types = issueTypes.filter((t) => !t.subtask);
-  if (!types.length) return { workflows: [], statuses: [], issueTypeId: null };
+  if (!types.length) return { workflows: [], statuses: [] };
   const found = await jira(route`/rest/api/3/workflows`, { projectAndIssueTypes: types.map((t) => ({ projectId: String(projectId), issueTypeId: t.id })) });
-  return { ...found, issueTypeId: types[0].id };
+  return found;
 }
 
 answer('spaces', async ({ query = '' }) => {
-  const { values } = await jira(route`/rest/api/3/project/search?maxResults=50&orderBy=name&query=${String(query).slice(0, 80)}`);
+  const { values } = await jira(route`/rest/api/3/project/search?maxResults=50&orderBy=name&query=${String(query ?? '').slice(0, 80)}`);
   return { spaces: values.map(({ id, key, name }) => ({ id, key, name })) };
 });
 
@@ -48,16 +48,14 @@ answer('transitions', async ({ projectId }) => {
 });
 
 answer('protect', async ({ projectId, workflowId, transitionId, on }, context) => {
-  const { workflows, statuses, issueTypeId } = await workflowsOf(projectId);
+  const { workflows, statuses } = await workflowsOf(projectId);
   const w = workflows.find((x) => x.id === workflowId);
   const t = w?.transitions.find((x) => x.id === transitionId);
   if (!t) return { error: 'That step no longer exists. Choose the space again.' };
   if (w.isEditable === false) return { error: 'This workflow is read-only and cannot be edited here.' };
   t.validators = (t.validators ?? []).filter((v) => !isGate(v));
   if (on) {
-    const capPath = issueTypeId
-      ? route`/rest/api/3/workflows/capabilities?projectId=${projectId}&issueTypeId=${issueTypeId}`
-      : route`/rest/api/3/workflows/capabilities?workflowId=${workflowId}`;
+    const capPath = route`/rest/api/3/workflows/capabilities?workflowId=${workflowId}`;
     const { forgeRules = [] } = await jira(capPath);
     const rules = forgeRules.filter((r) => r.id?.endsWith(GATE));
     const rule = rules.find((r) => context.environmentId && r.id.includes(context.environmentId)) ?? rules[0];
@@ -65,11 +63,14 @@ answer('protect', async ({ projectId, workflowId, transitionId, on }, context) =
     t.validators.push({ ruleKey: rule.ruleKey, parameters: { key: rule.id, config: '{}', id: randomUUID(), disabled: 'false' } });
   }
   const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
+  const usedRefs = new Set((w.statuses ?? []).map((s) => s.statusReference));
   const payload = {
-    statuses: statuses.map((s) => pick(s, ['id', 'statusReference', 'name', 'statusCategory', 'description'])),
+    statuses: statuses
+      .filter((s) => usedRefs.has(s.statusReference))
+      .map((s) => pick(s, ['id', 'statusReference', 'name', 'statusCategory', 'description'])),
     workflows: [{
       ...pick(w, ['id', 'version', 'description', 'startPointLayout', 'loopedTransitionContainerLayout', 'transitions']),
-      statuses: w.statuses.map((s) => pick(s, ['statusReference', 'layout', 'properties', 'approvalConfiguration'])),
+      statuses: (w.statuses ?? []).map((s) => pick(s, ['statusReference', 'layout', 'properties', 'approvalConfiguration'])),
     }],
   };
   const { errors = [] } = await jira(route`/rest/api/3/workflows/update/validation`, { payload, validationOptions: { levels: ['ERROR'] } });
@@ -88,16 +89,17 @@ async function isAdmin() {
 
 answer('demo', async ({ projectId, index, base64 }, context) => {
   if (!(await isAdmin())) return { error: 'Jira says you need to be an admin to do this.' };
+  if (!Number.isInteger(index) || index < 0 || index >= DEMO.length) return { error: 'That example does not exist.' };
   const demo = DEMO[index];
-  if (!demo) return { error: 'That example does not exist.' };
   if (demo.photo && !(typeof base64 === 'string' && base64.length <= 235_000 && JPEG_BASE64.test(base64))) return { error: 'The example photo could not be made.' };
   const { issueTypes = [] } = await jira(route`/rest/api/3/project/${projectId}`);
-  const type = issueTypes.find((t) => t.name === 'Task') ?? issueTypes.find((t) => !t.subtask);
+  const isStandardType = (t) => !t.subtask && (t.hierarchyLevel ?? 0) === 0;
+  const type = issueTypes.find((t) => t.name === 'Task' && isStandardType(t)) ?? issueTypes.find(isStandardType) ?? issueTypes.find((t) => !t.subtask);
   if (!type) return { error: 'This space has no standard issue type for example shipments.' };
   const issue = await jira(route`/rest/api/3/issue`, { fields: { project: { id: String(projectId) }, issuetype: { id: type.id }, summary: demo.summary } });
   const photo = demo.photo && { id: randomUUID(), sha256: createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex'), dhash: null };
   const state = buildDemo(demo, { photo, by: context.accountId, now: Date.now(), newId: randomUUID });
-  if (photo) await savePhotoWithState(issue.id, state, photo.id, photo.sha256, base64);
+  if (photo) await saveDemoPhotoWithState(issue.id, state, photo.id, base64);
   else if (demo.rounds.length) await saveState(issue.id, state);
   const latest = lastRound(state);
   if (latest?.result === 'FAIL') {

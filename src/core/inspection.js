@@ -39,6 +39,7 @@ function splitIntoCartons(lotSize, count) {
 export function startRound(state, { setup, fixNote, seed, by, at, detectedQuantity = null, confirmQuantityMismatch = null }) {
   const previous = lastRound(state);
   let quantityMismatch = null;
+  let nextSetup = state.setup;
   if (previous) {
     must(previous.result, 'An inspection is already open.');
     must(previous.result === 'FAIL', 'This shipment has already passed.');
@@ -61,13 +62,18 @@ export function startRound(state, { setup, fixNote, seed, by, at, detectedQuanti
       quantityMismatch = { detectedQuantity, enteredQuantity: lotSize, confirmedBy: by, confirmedAt: at };
     }
     const supplier = String(setup.supplier ?? '').trim().slice(0, 80);
-    state.setup = { supplier, lotSize, cartonCount, level, majorAql, minorAql, ...(quantityMismatch && { quantityMismatch }) };
+    nextSetup = { supplier, lotSize, cartonCount, level, majorAql, minorAql, ...(quantityMismatch && { quantityMismatch }) };
   }
   // The quantity is fixed by the first round: shrinking it later would shrink the sample.
   let plan;
-  try { plan = inspectionPlan(state.setup); } catch (e) { throw new RuleError(e.message); }
-  const { lotSize, cartonCount } = state.setup;
-  const cartons = numberPieces(drawCartons({ cartons: splitIntoCartons(lotSize, cartonCount), sampleSize: plan.sampleSize, seed }));
+  let cartons;
+  try {
+    plan = inspectionPlan(nextSetup);
+    cartons = numberPieces(drawCartons({ cartons: splitIntoCartons(nextSetup.lotSize, nextSetup.cartonCount), sampleSize: plan.sampleSize, seed }));
+  } catch (e) {
+    throw new RuleError(e.message);
+  }
+  if (!previous) state.setup = nextSetup;
   state.rounds.push({
     no: state.rounds.length + 1, plan, seed, cartons, defects: [], photos: [],
     startedBy: by, startedAt: at,
@@ -84,8 +90,11 @@ export function setCartonDone(state, { cartonId, done }) {
 
 export function addPhoto(state, { id, sha256, dhash, by, at }) {
   const round = openRound(state);
+  must(typeof id === 'string' && id.trim().length > 0, 'Photo id is required.');
+  must(typeof sha256 === 'string' && sha256.trim().length > 0, 'Photo hash is required.');
   must(round.photos.length < 40, 'This inspection already has 40 photos.');
   const earlier = state.rounds.flatMap((r) => r.photos);
+  must(!earlier.some((p) => p.id === id), 'That photo was already added.');
   const hits = findReusedPhotos({ id, sha256, dhash }, earlier);
   must(!hits.some((h) => h.match === 'same'), 'This exact photo was already used on this shipment. Take a new one.');
   round.photos.push({ id, sha256, dhash, by, at, ...(hits.length && { similarTo: hits[0].id }) });
@@ -113,7 +122,7 @@ export function removeDefect(state, { id, by, at }) {
   round.removed = [...(round.removed ?? []), { ...gone, removedBy: by, removedAt: at }];
 }
 
-export const inspectedPieces = (round) => round.cartons.reduce((sum, c) => sum + (c.done ? c.take : 0), 0);
+export const inspectedPieces = (round) => (round?.cartons ?? []).reduce((sum, c) => sum + (c?.done ? c.take : 0), 0);
 export const judgeRound = (round) => judge({ plan: round.plan, inspected: inspectedPieces(round), defects: round.defects });
 
 // Nobody can check a piece properly in under 3 seconds. The app cannot see the
@@ -121,7 +130,8 @@ export const judgeRound = (round) => judge({ plan: round.plan, inspected: inspec
 // and the speed and reason are sealed into the report for everyone to see.
 export const MIN_SECONDS_PER_PIECE = 3;
 export function pace(round, at) {
-  const seconds = Math.max(0, Math.round((Date.parse(at) - Date.parse(round.startedAt)) / 1000));
+  const elapsed = (Date.parse(at) - Date.parse(round.startedAt)) / 1000;
+  const seconds = Number.isFinite(elapsed) ? Math.max(0, Math.round(elapsed)) : 0;
   const pieces = inspectedPieces(round);
   return { seconds, pieces, tooFast: seconds < pieces * MIN_SECONDS_PER_PIECE };
 }
@@ -150,10 +160,11 @@ export function gateDecision(state) {
   const round = state && lastRound(state);
   if (!round) return { allow: false, reason: 'This shipment has no final inspection yet. Open the Final Inspection panel to start one.' };
   if (!sealsIntact(state)) return { allow: false, reason: 'An inspection record was changed after it was closed. Ask a Jira admin to review it.' };
-  if (!round.result) return { allow: false, reason: `Final inspection is still open: ${inspectedPieces(round)} of ${round.plan.sampleSize} pieces checked.` };
+  if (!round.result) return { allow: false, reason: `Final inspection is still open: ${inspectedPieces(round)} of ${round.plan?.sampleSize ?? 0} pieces checked.` };
   if (round.result === 'FAIL') {
     const why = round.broken.map((s) => `${round.counts[s]} ${s} (limit ${round.plan.limits[s].accept})`).join(', ');
     return { allow: false, reason: `Final inspection failed: ${why}. Fix the goods and inspect again.` };
   }
-  return { allow: true };
+  if (round.result === 'PASS') return { allow: true };
+  return { allow: false, reason: 'Final inspection has an unrecognized result. Ask a Jira admin to review it.' };
 }

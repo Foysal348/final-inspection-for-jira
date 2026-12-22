@@ -20,8 +20,11 @@ const UNSUPPORTED_MULTIPLIER_PATTERNS = [
   new RegExp(`\\b\\d[\\d,]*\\s*${PACK_UNITS}\\s*(?:x|×|\\*|of)\\s*\\d[\\d,]*\\b`, 'i'),
   // Pieces x packaging: "6 pcs x 400 cartons", "6 pieces × 400 boxes"
   new RegExp(`\\b\\d[\\d,]*\\s*(?:${PIECE_UNITS}\\s*)?(?:x|×|\\*)\\s*\\d[\\d,]*\\s*${PACK_UNITS}\\b`, 'i'),
-  // Pieces per carton without an unambiguous total: "6 pcs/ctn", "24 pieces per carton"
-  new RegExp(`\\b\\d[\\d,]*\\s*${PIECE_UNITS}\\s*(?:\\/|per\\s+)${PACK_UNITS}\\b`, 'i'),
+  // Pieces per carton without an unambiguous total: "6 pcs/ctn", "24 pcs / carton", "24 pieces per carton"
+  new RegExp(`\\b\\d[\\d,]*\\s*${PIECE_UNITS}\\s*(?:\\/\\s*|per\\s+)${PACK_UNITS}\\b`, 'i'),
+  // Bare multipliers: "400 x 6 pcs", "10 x 200 shirts", "500 pcs x 2"
+  new RegExp(`\\b\\d[\\d,]*\\s*(?:x|×|\\*)\\s*\\d[\\d,]*\\s*(?:${PIECE_UNITS}|[a-z][a-z-]{1,})\\b`, 'i'),
+  new RegExp(`\\b\\d[\\d,]*\\s*${PIECE_UNITS}\\s*(?:x|×|\\*)\\s*\\d[\\d,]*\\b`, 'i'),
 ];
 
 // Order matters: strip composite non-quantity tokens before scanning for quantities.
@@ -37,24 +40,24 @@ const STRIP_PATTERNS = [
   // Fiscal/season years: Q4 2026, FY2026, FY 2026, SS2026, FW26
   /\b(?:q[1-4]|fy|ss|fw|aw|season|spring|summer|fall|autumn|winter)\s*[-/]?\s*\d{2,4}\b/gi,
   // Unambiguous reference/ID prefixes: PO-2045, PO 2045, INV-9001, SKU-4020, LOT-12
-  /\b(?:p\.?o\.?|s\.?o\.?|w\.?o\.?|inv(?:oice)?|ref(?:erence)?|sku|lot|batch|style|model|art(?:icle)?|asn|awb|bl|ship|ticket)\s*(?:#|no\.?|[-:/])?\s*#?\d[\dA-Za-z-]*(?!,\d{3})\b/gi,
-  // Words like "Order" or "Shipment" ONLY when followed by an explicit ID marker (#, No., -, :, /)
-  // so "Order 2,400 polo shirts" is never treated as an ID.
-  /\b(?:order|shipment|item|no\.?|num(?:ber)?|id)\s*(?:#|no\.?|[-:/])\s*#?\d[\dA-Za-z-]*(?!,\d{3})\b/gi,
+  /\b(?:p\.?o\.?|s\.?o\.?|w\.?o\.?|inv(?:oice)?|ref(?:erence)?|sku|lot|batch|style|model|art(?:icle)?|asn|awb|bl|ticket)\s*(?:#|no\.?|[-:/])?\s*#?\d[\dA-Za-z-]*(?!,\d{3})\b/gi,
+  // Words like "Order", "Ship" or "Shipment" ONLY when followed by an explicit ID marker (#, No., -, :, /)
+  // so "Order 2,400 polo shirts" and "Ship 500 pcs" are never treated as IDs.
+  /\b(?:order|ship|shipment|item|no\.?|num(?:ber)?|id)\s*(?:#|no\.?|[-:/])\s*#?\d[\dA-Za-z-]*(?!,\d{3})\b/gi,
   // Generic uppercase code-hyphen-number tokens: PO-2045, SHIP-11, ABC-1234
   /\b[A-Z]{2,}-\d[\dA-Za-z-]*(?!,\d{3})\b/g,
   // Hash-prefixed IDs: #2045
   /#\d[\dA-Za-z-]*(?!,\d{3})\b/g,
-  // Currency amounts: $2,400, USD 2400, 2,400 USD
-  /(?:[$€£¥]|(?:usd|eur|gbp|bdt|cad|aud)\s*)\d[\d,]*(?:\.\d+)?\b/gi,
+  // Currency amounts: $2,400, $ 2400, USD 2400, 2,400 USD
+  /(?:[$€£¥]\s*|(?:usd|eur|gbp|bdt|cad|aud)\s*)\d[\d,]*(?:\.\d+)?\b/gi,
   /\b\d[\d,]*(?:\.\d+)?\s*(?:usd|eur|gbp|bdt|cad|aud)\b/gi,
   // AQL & inspection levels
   /\baql\s*\d+(?:\.\d+)?\b/gi,
   /\blevel\s*(?:[1-3]|i{1,3})\b/gi,
   // Percentages
   /\b\d[\d,]*(?:\.\d+)?\s*%/g,
-  // Packaging counts (not piece quantities): 60 cartons, 400 ctns, 12/ctn, 24 per carton
-  new RegExp(`\\b\\d[\\d,]*(?:\\.\\d+)?\\s*(?:\\/|per\\s+)${PACK_UNITS}\\b`, 'gi'),
+  // Packaging counts (not piece quantities): 60 cartons, 400 ctns, 12/ctn, 24 / carton, 24 per carton
+  new RegExp(`\\b\\d[\\d,]*(?:\\.\\d+)?\\s*(?:\\/\\s*|per\\s+)${PACK_UNITS}\\b`, 'gi'),
   new RegExp(`\\b\\d[\\d,]*(?:\\.\\d+)?\\s*${PACK_UNITS}\\b`, 'gi'),
   // Physical weights, dimensions, volumes, durations
   /\b\d[\d,]*(?:\.\d+)?\s*(?:kg|kgs|g|gm|gms|grams?|lb|lbs|oz|cm|mm|km|ft|inch|inches|ml|l|liters?|litres?|gsm|days?|hrs?|hours?|mins?|minutes?|secs?|seconds?|weeks?|months?|years?)\b/gi,
@@ -65,13 +68,18 @@ const STRIP_PATTERNS = [
   /\b\d[\d,]*\.\d+\b/g,
 ];
 
-// Negative lookbehind/lookahead prevents extracting partial numeric fragments (e.g. ",400" or ".500")
+// Negative lookbehind/lookahead prevents extracting partial numeric fragments (e.g. ",400", ".500"),
+// signed negatives ("-500 pcs"), or trailing halves of ranges/ratios ("100-500 pcs", "500/1000 pcs")
 // while allowing trailing sentence punctuation such as "Qty: 2500, 400 cartons".
+const RANGE_OR_RATIO_PATTERN = new RegExp(
+  `\\b(?:qty|quantity)\\s*[:=-]?\\s*\\d[\\d,]*\\s*(?:[-–—−~/]|\\bto\\b)\\s*\\d[\\d,]*\\b|\\b\\d[\\d,]*\\s*(?:[-–—−~/]|\\bto\\b)\\s*\\d[\\d,]*\\s*(?:${PIECE_UNITS}|[a-z][a-z-]{1,})\\b`,
+  'i',
+);
 const EXPLICIT_UNIT = new RegExp(
-  `\\b(?:qty|quantity)\\s*[:=-]?\\s*(?<![\\d,.])(\\d{1,3}(?:,\\d{3})+|\\d+)(?!\\d|[.,]\\d)\\b|(?<![\\d,.])(\\d{1,3}(?:,\\d{3})+|\\d+)(?!\\d|[.,]\\d)\\s*${PIECE_UNITS}\\b`,
+  `\\b(?:qty|quantity)(?:\\s*[:=]\\s*|\\s+)(?<![\\d,.\\-\\/~–—−])(\\d{1,3}(?:,\\d{3})+|\\d+)(?!\\d|[.,]\\d)\\b|(?<![\\d,.\\-\\/~–—−])(\\d{1,3}(?:,\\d{3})+|\\d+)(?!\\d|[.,]\\d)\\s*${PIECE_UNITS}\\b`,
   'gi',
 );
-const PRODUCT_QTY = /(?<![\d,.])(\d{1,3}(?:,\d{3})+|\d+)(?!\d|[.,]\d)\s+([a-z][a-z-]{1,})\b/gi;
+const PRODUCT_QTY = /(?<![\d,.\-\/~–—−])(\d{1,3}(?:,\d{3})+|\d+)(?!\d|[.,]\d)\s+([a-z][a-z-]{1,})\b/gi;
 
 const NON_PRODUCT_WORDS = new Set([
   'of', 'to', 'from', 'at', 'by', 'in', 'on', 'for', 'and', 'or', 'the', 'with', 'via',
@@ -97,6 +105,9 @@ export function extractOrderQuantity(summary) {
 
   let cleaned = summary;
   for (const pattern of STRIP_PATTERNS) cleaned = cleaned.replace(pattern, ' ');
+
+  // Refuse numeric ranges/ratios (e.g. "100-500 pcs", "500/1000 pcs", "100~200 pcs") after dates/IDs are stripped.
+  if (RANGE_OR_RATIO_PATTERN.test(cleaned)) return { quantity: null, ambiguous: true };
 
   // Collect and reconcile ALL credible quantity occurrences by source span so
   // overlapping regex matches on the same number merge, while separate occurrences

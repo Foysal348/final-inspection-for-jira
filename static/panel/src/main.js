@@ -284,8 +284,50 @@ function photoCanvas(r, open) {
   stage.style.transform = `translate(${ui.panX}px, ${ui.panY}px) scale(${ui.zoom})`;
   stage.style.transformOrigin = 'center center';
   const box = h('div', { class: `photo ${open ? 'open' : ''} ${ui.zoom > 1 ? 'zoomable' : ''}` }, stage);
+  let dragged = false;
+  if (ui.zoom > 1) {
+    let dragging = false;
+    let startClientX = 0; let startClientY = 0;
+    let originPanX = 0; let originPanY = 0;
+    let captured = false;
+    const stopDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      captured = false;
+      stage.style.transition = '';
+    };
+    box.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      dragging = true;
+      dragged = false;
+      captured = false;
+      startClientX = e.clientX; startClientY = e.clientY;
+      originPanX = ui.panX; originPanY = ui.panY;
+      stage.style.transition = 'none';
+    });
+    box.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startClientX;
+      const dy = e.clientY - startClientY;
+      if (Math.hypot(dx, dy) > 4) {
+        dragged = true;
+        if (!captured) {
+          captured = true;
+          box.setPointerCapture?.(e.pointerId);
+        }
+      }
+      if (!dragged) return;
+      const maxX = Math.max(0, ((ui.zoom - 1) * box.clientWidth) / 2);
+      const maxY = Math.max(0, ((ui.zoom - 1) * box.clientHeight) / 2);
+      ui.panX = Math.min(maxX, Math.max(-maxX, originPanX + dx));
+      ui.panY = Math.min(maxY, Math.max(-maxY, originPanY + dy));
+      stage.style.transform = `translate(${ui.panX}px, ${ui.panY}px) scale(${ui.zoom})`;
+    });
+    box.addEventListener('pointerup', stopDrag);
+    box.addEventListener('pointercancel', stopDrag);
+  }
   if (open) canvas.addEventListener('click', (e) => {
-    if (ui.busy) return;
+    if (ui.busy || dragged) { dragged = false; return; }
     const b = canvas.getBoundingClientRect();
     if (!b.width || !b.height) return;
     const wasOpen = !!ui.draft;
@@ -333,10 +375,16 @@ function upload(source) {
     } finally {
       raw?.close?.();
     }
-    if (await send('addPhoto', { base64: photo.base64, dhash: photo.dhash })) {
-      ui.photoId = round().photos.at(-1).id; ui.draft = null;
-      bitmaps.set(ui.photoId, photo.bitmap);
-      photoLoads.delete(ui.photoId);
+    let stored = false;
+    try {
+      if (await send('addPhoto', { base64: photo.base64, dhash: photo.dhash })) {
+        ui.photoId = round().photos.at(-1).id; ui.draft = null;
+        bitmaps.set(ui.photoId, photo.bitmap);
+        photoLoads.delete(ui.photoId);
+        stored = true;
+      }
+    } finally {
+      if (!stored) photo.bitmap?.close?.();
     }
   });
 }
@@ -365,7 +413,7 @@ function photoView(r, open) {
   };
   const zoomControls = h('div', { class: 'row between small' },
     h('div', { class: 'row', style: 'gap: 4px;' },
-      h('button', { type: 'button', class: 'chip', disabled: ui.zoom <= 1, title: 'Zoom out', onclick: () => { ui.zoom = Math.max(1, +(ui.zoom - 0.5).toFixed(1)); if (ui.zoom === 1) { ui.panX = 0; ui.panY = 0; } render(); } }, icon('zoomOut', 13)),
+      h('button', { type: 'button', class: 'chip', disabled: ui.zoom <= 1, title: 'Zoom out', onclick: () => { ui.zoom = Math.max(1, +(ui.zoom - 0.5).toFixed(1)); if (ui.zoom === 1) { ui.panX = 0; ui.panY = 0; } else { ui.panX *= 0.6; ui.panY *= 0.6; } render(); } }, icon('zoomOut', 13)),
       h('span', { class: 'muted num' }, `${Math.round(ui.zoom * 100)}%`),
       h('button', { type: 'button', class: 'chip', disabled: ui.zoom >= 3, title: 'Zoom in', onclick: () => { ui.zoom = Math.min(3, +(ui.zoom + 0.5).toFixed(1)); render(); } }, icon('zoomIn', 13))),
     r.photos.length > 1 && h('div', { class: 'row', style: 'gap: 4px;' },
@@ -417,7 +465,7 @@ function defectList(r, open) {
         onmouseenter: () => highlightDefect(d.id, true),
         onmouseleave: () => highlightDefect(d.id, false),
         onclick: () => {
-          if (multi && ui.photoId !== d.photoId) { ui.spotlightId = d.id; ui.photoId = d.photoId; ui.draft = null; render(); }
+          if (multi && ui.photoId !== d.photoId) { ui.spotlightId = d.id; ui.photoId = d.photoId; ui.draft = null; ui.zoom = 1; ui.panX = 0; ui.panY = 0; render(); }
           else {
             const p = app.querySelector(`.photo .pin[data-defect-id="${CSS.escape(d.id)}"]`);
             if (p) { p.classList.remove('is-spotlight'); void p.offsetWidth; p.classList.add('is-spotlight'); }
@@ -478,9 +526,22 @@ function closedView(r) {
   ui.prevResult = r.result;
   const fix = ui.data.state.fixes?.[r.no];
   const again = (e) => { e.preventDefault(); run(async () => { if (await send('start', { fixNote: ui.form.fix })) ui.form.fix = ''; }); };
+  const copyText = async (text) => {
+    if (navigator.clipboard?.writeText) {
+      try { await navigator.clipboard.writeText(text); return true; } catch { /* fallback below */ }
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch { return false; }
+  };
   const sealBtn = button(`Seal: ${r.seal.slice(0, 12)}`, () => {
-    if (!navigator.clipboard?.writeText) return;
-    navigator.clipboard.writeText(r.seal).then(() => {
+    copyText(r.seal).then((ok) => {
+      if (!ok) return;
       clearTimeout(ui.copyTimer);
       sealBtn.textContent = 'Copied ✓';
       sealBtn.classList.add('copied');
@@ -488,7 +549,7 @@ function closedView(r) {
         sealBtn.textContent = `Seal: ${r.seal.slice(0, 12)}`;
         sealBtn.classList.remove('copied');
       }, 1800);
-    }).catch(() => {});
+    });
   }, { class: 'seal-pill', title: 'Copy full seal hash' });
   return [
     h('div', { class: `verdict ${r.result} ${flipped ? 'verdict-flip' : ''}` },
