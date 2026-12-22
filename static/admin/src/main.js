@@ -3,7 +3,7 @@ import { h } from '../../shared/dom.js';
 import { prepare, samplePhoto } from '../../shared/photo.js';
 
 const app = document.getElementById('app');
-const ui = { spaces: null, projectId: '', workflows: null, busy: '', error: '', made: [], query: '' };
+const ui = { spaces: null, projectId: '', workflows: null, busy: '', error: '', made: [], query: '', demoStep: -1 };
 
 async function ask(name, payload) {
   const answer = await invoke(name, payload);
@@ -14,7 +14,7 @@ async function run(label, work) {
   if (ui.busy) return;
   ui.busy = label; ui.error = ''; render();
   try { await work(); } catch (e) { console.error(e); ui.error = e.shown ? e.message : 'That did not go through. Check your connection and try again.'; }
-  ui.busy = ''; render();
+  ui.busy = ''; ui.demoStep = -1; render();
 }
 async function loadSpaces() {
   ui.spaces = (await ask('spaces', { query: ui.query ?? '' })).spaces;
@@ -31,9 +31,17 @@ async function loadSpaces() {
 const loadSteps = async () => { ui.workflows = null; ui.workflows = (await ask('transitions', { projectId: ui.projectId })).workflows; };
 const button = (label, onclick, props = {}) => h('button', { type: 'button', onclick, ...props, disabled: !!ui.busy || !!props.disabled }, label);
 
+function stepCard(num, titleText, done, active, ...body) {
+  const cls = `wizard-step ${done ? 'is-done' : active ? 'is-active' : ''}`;
+  return h('section', { class: cls },
+    h('div', { class: 'step-head' }, h('span', { class: 'step-badge' }, done ? '✓' : String(num)), h('h2', {}, titleText)),
+    ...body);
+}
+
 function spacePicker() {
-  const search = (e) => { e.preventDefault(); ui.query = (ui.query ?? '').trim(); run('Searching…', loadSpaces); };
-  return h('section', { class: 'stack' }, h('h2', {}, '1. Choose the space that holds your shipments'),
+  const search = (e) => { e.preventDefault(); ui.query = (ui.query ?? '').trim(); run('Searching spaces…', loadSpaces); };
+  const done = !!ui.projectId;
+  return stepCard(1, 'Choose the space that holds your shipments', done, !done,
     h('form', { class: 'row', onsubmit: search },
       h('label', { style: 'flex: 1; min-width: 200px;' }, 'Find a space by name or key',
         h('input', { type: 'search', disabled: !!ui.busy, value: ui.query ?? '', placeholder: 'Shipments, SHIP…', oninput: (e) => { ui.query = e.target.value; } })),
@@ -46,17 +54,20 @@ function spacePicker() {
 
 function steps() {
   if (!ui.workflows) return null;
-  if (!ui.workflows.length) return h('section', { class: 'stack' }, h('h2', {}, '2. Choose which step needs a passed inspection'), h('p', { class: 'notice' }, 'No editable workflows were found for this space.'));
-  return h('section', { class: 'stack' }, h('h2', {}, '2. Choose which step needs a passed inspection'),
+  const hasGate = ui.workflows.some((w) => w.transitions.some((t) => t.on));
+  if (!ui.workflows.length) return stepCard(2, 'Choose which step needs a passed inspection', false, true, h('p', { class: 'notice' }, 'No editable workflows were found for this space.'));
+  return stepCard(2, 'Choose which step needs a passed inspection', hasGate, !hasGate,
     h('p', { class: 'muted' }, 'Pick the step that means the goods leave, such as “Shipped” or “Done”. Jira will refuse it until the shipment passes.'),
     ui.workflows.map((w) => h('div', { class: 'stack' }, h('h3', {}, w.name),
       !w.editable && h('p', { class: 'muted small' }, 'This workflow is read-only and cannot be edited here.'),
       h('ul', { class: 'list' }, [...w.transitions].sort((a, b) => b.final - a.final).map((t) => h('li', {},
-        h('div', {}, t.name, h('div', { class: 'muted small' }, t.on ? 'Blocked until the inspection passes' : `Moves the ticket to ${t.to}`)),
+        h('div', {},
+          h('div', { class: 'row' }, h('strong', {}, t.name), h('span', { class: `pill ${t.on ? 'good' : ''}` }, h('span', { class: 'pill-dot' }), t.on ? 'Protected' : 'Unprotected')),
+          h('div', { class: 'muted small' }, t.on ? 'Blocked until the inspection passes' : `Moves the ticket to ${t.to}`)),
         button(t.on ? 'Remove block' : 'Block until passed', () => run(t.on ? 'Removing the block…' : 'Adding the block…', async () => {
           await ask('protect', { projectId: ui.projectId, workflowId: w.id, transitionId: t.id, on: !t.on }); await loadSteps();
         }), { class: t.on || !t.final ? '' : 'primary', disabled: !w.editable })))))),
-    unblocked().length > 0 && ui.workflows.some((w) => w.transitions.some((t) => t.on)) && h('p', { class: 'notice' },
+    unblocked().length > 0 && hasGate && h('p', { class: 'notice' },
       `These steps still reach a finished status without an inspection: ${unblocked().join(', ')}. Block them too, or remove them from the workflow.`),
     h('p', { class: 'muted small' }, 'Other spaces that share this workflow get the same block.'));
 }
@@ -64,26 +75,30 @@ const unblocked = () => ui.workflows.flatMap((w) => w.transitions.filter((t) => 
 
 function demo() {
   if (!ui.workflows) return null;
+  const done = ui.made.length >= 5;
   const make = () => run('Creating example shipments…', async () => {
     ui.made = [];
     const { demos } = await ask('demoList');
     for (let index = 0; index < demos.length; index += 1) {
+      ui.demoStep = index;
       ui.busy = `Creating example ${index + 1} of ${demos.length}…`; render();
       const base64 = demos[index].photo ? (await prepare(await samplePhoto())).base64 : undefined;
       const { key } = await ask('demo', { projectId: ui.projectId, index, base64 });
       ui.made.push({ key, summary: demos[index].summary }); render();
     }
   });
-  return h('section', { class: 'stack' }, h('h2', {}, '3. Try it with example shipments'),
+  return stepCard(3, 'Try it with example shipments', done, !done,
     h('p', { class: 'muted' }, 'Adds five tickets to the chosen space: one failed (with a fix ticket), two passed, one half checked and one for you to inspect. Delete them whenever you like.'),
-    h('div', {}, button(ui.busy.startsWith('Creating') ? ui.busy : 'Add example shipments', make)),
-    ui.made.length > 0 && h('ul', { class: 'list' }, ui.made.map((m) => h('li', {}, h('div', {}, m.summary), button(m.key, () => router.open(`/browse/${m.key}`))))),
-    ui.made.length > 0 && h('p', { class: 'muted' }, 'On a ticket, click the Final Inspection app icon under the summary.'));
+    h('div', {}, button(ui.busy.startsWith('Creating') ? ui.busy : 'Add example shipments', make, { class: ui.made.length ? '' : 'primary' })),
+    (ui.demoStep >= 0 || ui.made.length > 0) && h('div', { class: 'demo-segments', 'aria-label': `Created ${ui.made.length} of 5 examples` },
+      Array.from({ length: 5 }, (_, i) => h('span', { class: `demo-seg ${i < ui.made.length ? 'done' : i === ui.demoStep ? 'active' : ''}` }))),
+    ui.made.length > 0 && h('ul', { class: 'list' }, ui.made.map((m) => h('li', { class: 'row-new' }, h('div', {}, m.summary), button(`${m.key} ↗`, () => router.open(`/browse/${m.key}`))))),
+    ui.made.length > 0 && h('p', { class: 'muted small' }, 'On a ticket, click the Final Inspection app icon under the summary.'));
 }
 
 function render() {
   app.replaceChildren(...[
-    ui.busy && h('p', { class: 'muted', role: 'status' }, ui.busy),
+    ui.busy && h('div', { class: 'busy-wrap' }, h('div', { class: 'busy-bar' }), h('p', { class: 'muted small', role: 'status' }, ui.busy)),
     ui.error && h('p', { class: 'notice', role: 'alert' }, ui.error),
     ui.spaces ? (ui.spaces.length || ui.query ? spacePicker() : h('p', { class: 'notice' }, 'Create a Jira space for your shipments first, then come back here.')) : !ui.busy && h('div', {}, button('Try again', () => run('Loading setup…', loadSpaces))),
     steps(), demo(),

@@ -3,10 +3,15 @@ import { prepare, samplePhoto, paint } from '../../shared/photo.js';
 import { h } from '../../shared/dom.js';
 
 const app = document.getElementById('app');
-const ui = { data: null, busy: false, error: '', photoId: null, draft: null, severity: 'major', type: '', piece: '', form: {} };
+const ui = {
+  data: null, busy: false, error: '', photoId: null, draft: null, severity: 'major', type: '', piece: '', form: {},
+  prevMeters: {}, prevResult: null, justPinned: false, draftJustOpened: false,
+  lastDefectId: null, lastCartonId: null, spotlightId: null, copiedSeal: false,
+};
 const bitmaps = new Map();
 const photoLoads = new Map(); // id -> 'loading' | 'error'
 const SEVERITIES = ['critical', 'major', 'minor'];
+const QUICK_DEFECTS = ['Open seam', 'Stain', 'Wrong label', 'Broken stitch'];
 const title = (s) => s[0].toUpperCase() + s.slice(1);
 const n = (v) => v.toLocaleString('en-US');
 
@@ -23,6 +28,20 @@ async function send(name, payload = {}) {
   return !next.error;
 }
 const round = () => ui.data.state.rounds.at(-1) ?? null;
+
+// 60fps bi-directional magnetic hover between canvas pins and defect rows without re-rendering
+function highlightDefect(id, on) {
+  for (const el of app.querySelectorAll(`[data-defect-id="${CSS.escape(id)}"]`)) {
+    el.classList.toggle('is-active', on);
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && ui.draft && !ui.busy) {
+    ui.draft = null;
+    render();
+  }
+});
 
 function button(label, onclick, props = {}) { return h('button', { type: 'button', onclick, ...props, disabled: ui.busy || !!props.disabled }, label); }
 
@@ -65,25 +84,47 @@ function setupView() {
 function meters(r, counts) {
   return h('div', { class: 'meters' }, SEVERITIES.map((s) => {
     const { accept, reject } = r.plan.limits[s];
+    const targetPct = Math.min(100, (counts[s] / reject) * 100);
+    const prevPct = ui.prevMeters[s] ?? targetPct;
+    ui.prevMeters[s] = targetPct;
+    const stateCls = counts[s] >= reject ? 'over' : (accept > 0 && counts[s] === accept ? 'at-limit' : '');
     const fill = h('div', { class: 'fill' });
-    fill.style.width = `${Math.min(100, (counts[s] / reject) * 100)}%`;
-    return h('div', { class: `meter ${counts[s] >= reject ? 'over' : ''}` },
+    fill.style.width = `${prevPct}%`;
+    if (prevPct !== targetPct) requestAnimationFrame(() => { fill.style.width = `${targetPct}%`; });
+    const notch = accept > 0 ? (() => {
+      const el = h('span', { class: 'notch', title: `AQL accept limit: ${accept}` });
+      el.style.left = `${(accept / reject) * 100}%`;
+      return el;
+    })() : null;
+    return h('div', { class: `meter ${stateCls}` },
       h('div', { class: 'row between' }, h('span', {}, title(s)), h('span', { class: 'count num' }, `${counts[s]} of ${accept} allowed`)),
-      h('div', { class: 'track' }, fill));
+      h('div', { class: 'track' }, fill, notch));
   }));
 }
 
 function cartonsView(r) {
+  const doneCount = r.cartons.filter((c) => c.done).length;
+  const allDone = doneCount === r.cartons.length;
   return h('section', { class: 'stack' },
-    h('h3', {}, `Open these ${r.cartons.length} cartons`),
+    h('div', { class: 'row between' },
+      h('h3', {}, `Open these ${r.cartons.length} cartons`),
+      h('span', { class: `pill num ${allDone ? 'good' : ''}` }, `${doneCount} / ${r.cartons.length} checked`)),
     h('p', { class: 'muted small' }, 'Tick a carton when every piece listed for it has been checked.'),
-    h('div', { class: 'cartons' }, r.cartons.map((c) => h('label', { class: `carton ${c.done ? 'done' : ''} ${ui.busy ? 'disabled' : ''}` },
-      h('input', { type: 'checkbox', checked: c.done, disabled: ui.busy, onchange: (e) => { const done = e.target.checked; run(() => send('cartonDone', { cartonId: c.id, done })); } }),
+    h('div', { class: 'cartons' }, r.cartons.map((c) => h('label', { class: `carton ${c.done ? 'done' : ''} ${ui.busy ? 'disabled' : ''} ${c.id === ui.lastCartonId ? 'carton-pop' : ''}` },
+      h('input', {
+        type: 'checkbox', checked: c.done, disabled: ui.busy,
+        onchange: (e) => {
+          const done = e.target.checked;
+          c.done = done; // optimistic visual feedback
+          ui.lastCartonId = c.id;
+          run(() => send('cartonDone', { cartonId: c.id, done }));
+        },
+      }),
       h('span', {}, h('strong', {}, `Carton ${c.id}`), h('span', { class: 'muted small num' }, c.take === 1 ? `Piece ${c.first}` : `Pieces ${c.first}–${c.last}`))))));
 }
 
-const pin = (label, cls, x, y) => {
-  const el = h('span', { class: `pin ${cls}` }, label);
+const pin = (label, cls, x, y, attrs = {}) => {
+  const el = h('span', { class: `pin ${cls}`, ...attrs }, label);
   if (x !== undefined) { el.style.left = `${x * 100}%`; el.style.top = `${y * 100}%`; }
   return el;
 };
@@ -96,10 +137,9 @@ function photoCanvas(r, open) {
   const status = photoLoads.get(id);
   if (!loaded && !status) loadBitmap(id);
   if (!loaded) {
-    return h('div', { class: 'photo' }, h('div', { class: 'photo-status muted small' },
-      status === 'error'
-        ? [h('p', {}, 'Photo could not be loaded.'), button('Retry', () => { photoLoads.delete(id); render(); }, { class: 'link' })]
-        : 'Loading photo…'));
+    return h('div', { class: 'photo' }, status === 'error'
+      ? h('div', { class: 'photo-status muted small' }, h('p', {}, 'Photo could not be loaded.'), button('Retry', () => { photoLoads.delete(id); render(); }, { class: 'link' }))
+      : h('div', { class: 'photo-skeleton muted small' }, 'Loading photo…'));
   }
   const canvas = h('canvas', { role: 'img', 'aria-label': 'Photo of the goods with defects marked' });
   const box = h('div', { class: `photo ${open ? 'open' : ''}` }, canvas);
@@ -108,13 +148,27 @@ function photoCanvas(r, open) {
     if (ui.busy) return;
     const b = canvas.getBoundingClientRect();
     if (!b.width || !b.height) return;
+    const wasOpen = !!ui.draft;
     ui.draft = { x: clamp01((e.clientX - b.left) / b.width), y: clamp01((e.clientY - b.top) / b.height) };
+    ui.justPinned = true;
+    ui.draftJustOpened = !wasOpen;
     render();
   });
-  r.defects.forEach((d, i) => { if (d.photoId === id) box.append(pin(i + 1, d.severity, d.x, d.y)); });
-  if (ui.draft) box.append(pin('+', 'draft', ui.draft.x, ui.draft.y));
+  r.defects.forEach((d, i) => {
+    if (d.photoId !== id) return;
+    const extraCls = [d.severity, d.id === ui.lastDefectId ? 'pin-new' : '', d.id === ui.spotlightId ? 'is-spotlight' : ''].filter(Boolean).join(' ');
+    box.append(pin(i + 1, extraCls, d.x, d.y, {
+      'data-defect-id': d.id,
+      title: `${d.type} (${d.severity}, piece ${d.piece})`,
+      onmouseenter: () => highlightDefect(d.id, true),
+      onmouseleave: () => highlightDefect(d.id, false),
+    }));
+  });
+  if (ui.draft) box.append(pin('+', `draft ${ui.justPinned ? 'pin-new' : ''}`, ui.draft.x, ui.draft.y));
+  if (open && !ui.draft) box.append(h('span', { class: 'photo-hint' }, 'Tap anywhere on the photo to mark a defect'));
   return box;
 }
+
 async function loadBitmap(id) {
   photoLoads.set(id, 'loading');
   try {
@@ -160,18 +214,22 @@ function photoView(r, open) {
 }
 
 function defectForm(r) {
-  if (!ui.draft) return r.photos.length ? h('p', { class: 'muted' }, 'Tap the photo where the defect is.') : null;
+  if (!ui.draft) return r.photos.length ? h('p', { class: 'muted small' }, 'Tap the photo where the defect is, or hover any defect below to highlight its pin.') : null;
   const save = (e) => {
     e.preventDefault();
     run(async () => {
       if (await send('addDefect', { photoId: ui.photoId, ...ui.draft, piece: Number(ui.piece), severity: ui.severity, type: ui.type })) {
+        ui.lastDefectId = round()?.defects.at(-1)?.id ?? null;
         ui.draft = null; ui.type = ''; ui.piece = ''; ui.severity = 'major';
       }
     });
   };
-  return h('form', { class: 'stack', onsubmit: save },
-    h('h3', {}, 'New defect'),
-    h('label', {}, 'What is wrong?', h('input', { required: true, maxLength: 80, value: ui.type, placeholder: 'Open seam, stain, wrong label…', oninput: (e) => { ui.type = e.target.value; } })),
+  const typeInput = h('input', { required: true, maxLength: 80, value: ui.type, placeholder: 'Open seam, stain, wrong label…', oninput: (e) => { ui.type = e.target.value; } });
+  if (ui.draftJustOpened) requestAnimationFrame(() => typeInput.focus());
+  return h('form', { class: `stack defect-card ${ui.draftJustOpened ? 'card-in' : ''}`, onsubmit: save },
+    h('div', { class: 'row between' }, h('h3', {}, 'New defect'), h('kbd', {}, 'Esc')),
+    h('label', {}, 'What is wrong?', typeInput),
+    h('div', { class: 'chips' }, QUICK_DEFECTS.map((label) => button(label, () => { ui.type = label; typeInput.value = label; typeInput.focus(); }, { class: 'chip' }))),
     h('label', {}, `Piece number (1–${r.plan.sampleSize})`, h('input', { type: 'number', required: true, min: 1, max: r.plan.sampleSize, value: ui.piece, oninput: (e) => { ui.piece = e.target.value; } })),
     h('div', { class: 'choice', role: 'group', 'aria-label': 'Severity' }, SEVERITIES.map((s) => button(title(s), () => { ui.severity = s; render(); }, { class: s, 'aria-pressed': String(ui.severity === s) }))),
     h('div', { class: 'row' }, h('button', { class: 'primary', type: 'submit', disabled: ui.busy }, ui.busy ? 'Saving…' : 'Save defect'), button('Cancel', () => { ui.draft = null; render(); }, { class: 'link' })));
@@ -187,9 +245,20 @@ function defectList(r, open) {
       const cartonId = r.cartons.find((c) => d.piece >= c.first && d.piece <= c.last)?.id ?? '?';
       const pNo = photoIndex(d.photoId);
       const multi = r.photos.length > 1 && pNo > 0;
+      const isNew = d.id === ui.lastDefectId;
       return h('li', {
-        class: multi ? 'clickable' : '',
-        onclick: multi ? () => { if (ui.photoId !== d.photoId) { ui.photoId = d.photoId; ui.draft = null; render(); } } : undefined,
+        class: `clickable ${isNew ? 'row-new' : ''}`,
+        'data-defect-id': d.id,
+        onmouseenter: () => highlightDefect(d.id, true),
+        onmouseleave: () => highlightDefect(d.id, false),
+        onclick: () => {
+          ui.spotlightId = d.id;
+          if (multi && ui.photoId !== d.photoId) { ui.photoId = d.photoId; ui.draft = null; render(); }
+          else {
+            const p = app.querySelector(`.photo .pin[data-defect-id="${CSS.escape(d.id)}"]`);
+            if (p) { p.classList.remove('is-spotlight'); void p.offsetWidth; p.classList.add('is-spotlight'); }
+          }
+        },
       }, pin(i + 1, d.severity),
       h('div', {}, d.type, h('div', { class: 'muted small' }, `${title(d.severity)}, piece ${d.piece}, carton ${cartonId}${multi ? `, photo ${pNo}` : ''}`)),
       open && button('Remove', (e) => { e.stopPropagation(); run(() => send('removeDefect', { id: d.id })); }, { class: 'link', 'aria-label': `Remove defect ${i + 1}` }));
@@ -202,6 +271,8 @@ const overLimit = (r, counts, broken) => broken.map((s) => `${counts[s]} ${s} (l
 function openView(r) {
   const { live } = ui.data;
   const failed = live.result === 'FAIL';
+  const flipped = ui.prevResult && ui.prevResult !== live.result;
+  ui.prevResult = live.result;
   const heading = failed ? 'Over the limit: this shipment fails' : live.result === 'PASS' ? 'All pieces checked, within limits' : `${live.inspected} of ${r.plan.sampleSize} pieces checked`;
   const detail = failed ? `Too many defective pieces: ${overLimit(r, live.counts, live.broken)}. Close the inspection to record the result.`
     : live.result === 'PASS' ? 'Close the inspection to release the shipment.'
@@ -213,9 +284,12 @@ function openView(r) {
     class: 'primary',
     disabled: live.result === 'IN_PROGRESS' || !paceReady,
   });
+  const beaconCls = failed ? 'fail' : live.result === 'PASS' ? 'pass' : 'live';
   return [
-    h('div', { class: `verdict ${live.result}` },
-      h('div', { class: 'row between' }, h('h2', { class: 'num' }, heading), closeBtn),
+    h('div', { class: `verdict ${live.result} ${flipped ? 'verdict-flip' : ''}` },
+      h('div', { class: 'row between' },
+        h('div', { class: 'verdict-title' }, h('span', { class: `beacon ${beaconCls}` }), h('h2', { class: 'num' }, heading)),
+        closeBtn),
       h('p', {}, detail),
       needsPace && h('label', {}, 'That was very quick. How were the pieces checked?',
         h('input', {
@@ -234,20 +308,30 @@ function openView(r) {
 
 function closedView(r) {
   const passed = r.result === 'PASS';
+  const flipped = ui.prevResult && ui.prevResult !== r.result;
+  ui.prevResult = r.result;
   const fix = ui.data.state.fixes?.[r.no];
   const again = (e) => { e.preventDefault(); run(async () => { if (await send('start', { fixNote: ui.form.fix })) ui.form.fix = ''; }); };
+  const copySeal = () => {
+    navigator.clipboard?.writeText(r.seal).catch(() => {});
+    ui.copiedSeal = true;
+    render();
+    setTimeout(() => { ui.copiedSeal = false; render(); }, 1800);
+  };
   return [
-    h('div', { class: `verdict ${r.result}` },
-      h('h2', {}, passed ? 'Passed: this shipment can leave' : 'Failed: this shipment is blocked'),
+    h('div', { class: `verdict ${r.result} ${flipped ? 'verdict-flip' : ''}` },
+      h('div', { class: 'verdict-title' }, h('span', { class: `beacon ${passed ? 'pass' : 'fail'}` }), h('h2', {}, passed ? 'Passed: this shipment can leave' : 'Failed: this shipment is blocked')),
       h('p', {}, passed ? `${r.inspected} pieces checked, every limit met.` : `Too many defective pieces: ${overLimit(r, r.counts, r.broken)}.`),
-      h('p', { class: 'muted small' }, `Inspection ${r.no}, closed ${new Date(r.closedAt).toLocaleString()}. Record sealed: ${r.seal.slice(0, 12)}`)),
+      h('div', { class: 'row small muted' },
+        h('span', {}, `Inspection ${r.no}, closed ${new Date(r.closedAt).toLocaleString()}`),
+        button(ui.copiedSeal ? 'Copied ✓' : `Seal: ${r.seal.slice(0, 12)}`, copySeal, { class: `seal-pill ${ui.copiedSeal ? 'copied' : ''}`, title: 'Copy full seal hash' }))),
     r.fast && h('p', { class: 'notice' }, `Checked quickly: ${r.inspected} pieces in ${duration(r.fast.seconds)}. Inspector's reason: ${r.fast.note}`),
     !passed && h('div', { class: 'row' }, fix
-      ? [h('span', {}, 'Fix ticket created:'), button(fix.key, () => router.open(`/browse/${fix.key}`))]
-      : [h('span', { class: 'muted' }, 'No fix ticket yet.'), button('Create fix ticket', () => run(() => send('createFix')))]),
+      ? [h('span', {}, 'Fix ticket created:'), button(`${fix.key} ↗`, () => router.open(`/browse/${fix.key}`))]
+      : [h('span', { class: 'muted' }, 'No fix ticket yet.'), button(ui.busy ? 'Creating…' : 'Create fix ticket', () => run(() => send('createFix')))]),
     !passed && h('form', { class: 'stack', onsubmit: again },
       h('label', {}, 'What was fixed?', h('textarea', { required: true, minLength: 5, value: ui.form.fix ?? '', placeholder: 'Sorted all 3,000 pieces, resewed open collars, replaced stained shirts', oninput: (e) => { ui.form.fix = e.target.value; } })),
-      h('div', {}, h('button', { class: 'primary', type: 'submit', disabled: ui.busy }, 'Inspect again with new cartons'))),
+      h('div', {}, h('button', { class: 'primary', type: 'submit', disabled: ui.busy }, ui.busy ? 'Picking new cartons…' : 'Inspect again with new cartons'))),
     meters(r, r.counts),
     r.photos.length > 0 && h('div', { class: 'work' }, photoView(r, false), defectList(r, false)),
   ];
@@ -263,10 +347,10 @@ function historyView(rounds) {
 
 function render() {
   if (!ui.data) {
-    app.replaceChildren(
-      ui.busy ? h('p', { class: 'muted', role: 'status' }, 'Loading inspection…') : h('p', { class: 'notice', role: 'alert' }, 'The inspection could not be loaded.'),
+    app.replaceChildren(...[
+      ui.busy ? h('div', { class: 'busy-wrap' }, h('div', { class: 'busy-bar' }), h('p', { class: 'muted small', role: 'status' }, 'Loading inspection…')) : h('p', { class: 'notice', role: 'alert' }, 'The inspection could not be loaded.'),
       !ui.busy && h('div', {}, button('Try again', () => run(reload))),
-    );
+    ].filter(Boolean));
     return;
   }
   const r = round();
@@ -278,6 +362,12 @@ function render() {
     historyView(ui.data.state.rounds),
   ].filter(Boolean));
   app.setAttribute('aria-busy', String(ui.busy));
+  // Clear one-shot animation flags after DOM mount
+  ui.justPinned = false;
+  ui.draftJustOpened = false;
+  ui.lastDefectId = null;
+  ui.lastCartonId = null;
+  ui.spotlightId = null;
 }
 
 (async () => {
