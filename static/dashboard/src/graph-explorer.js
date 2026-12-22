@@ -35,80 +35,8 @@ const EDGE_LABELS = {
   SUPPLIED_BY: 'Supplied by',
 };
 
-function ensureStyles() {
-  if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return;
-  const style = document.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = `
-    .fi-graph-shell { display: grid; gap: 14px; }
-    .fi-graph-canvas-wrap {
-      position: relative; overflow-x: auto; border-radius: 10px;
-      border: 1px solid var(--line); background: var(--sunken);
-      padding: 8px;
-    }
-    .fi-graph-svg { display: block; width: 100%; min-width: 760px; height: auto; }
-    .fi-graph-col-title {
-      font-size: 11px; font-weight: 700; letter-spacing: 0.06em;
-      text-transform: uppercase; fill: var(--muted);
-    }
-    .fi-graph-edge {
-      fill: none; stroke-width: 1.8; stroke-dasharray: 6 4;
-      opacity: 0.72; transition: opacity 160ms ease, stroke-width 160ms ease;
-      animation: fiGraphFlow 18s linear infinite;
-    }
-    .fi-graph-edge.is-dimmed { opacity: 0.16; }
-    .fi-graph-edge.is-focus { stroke-width: 2.5; opacity: 0.96; }
-    .fi-graph-node { cursor: pointer; transition: opacity 160ms ease, transform 140ms ease; }
-    .fi-graph-node.is-dimmed { opacity: 0.3; }
-    .fi-graph-node:focus-visible rect { stroke-width: 3; }
-    .fi-graph-node-box {
-      fill: var(--surface); stroke-width: 1.6;
-      transition: filter 160ms ease, stroke-width 160ms ease;
-    }
-    .fi-graph-node:hover .fi-graph-node-box { stroke-width: 2.4; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.16)); }
-    .fi-graph-node-title { font-size: 12px; font-weight: 600; fill: var(--text); }
-    .fi-graph-node-sub { font-size: 10.5px; fill: var(--muted); }
-    .fi-graph-stats {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px;
-    }
-    .fi-graph-stat {
-      padding: 8px 10px; border-radius: 7px; border: 1px solid var(--line);
-      background: var(--sunken); display: grid; gap: 2px;
-    }
-    .fi-graph-tooltip {
-      position: fixed; z-index: 9999; pointer-events: none;
-      max-width: 300px; padding: 7px 10px; border-radius: 6px;
-      background: var(--surface); color: var(--text);
-      border: 1px solid var(--line); box-shadow: var(--shadow);
-      font-size: 12px; line-height: 16px; opacity: 0;
-      transform: translate(-50%, calc(-100% - 10px));
-      transition: opacity 120ms ease;
-    }
-    .fi-graph-tooltip.is-visible { opacity: 1; }
-    .fi-graph-groups {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px;
-    }
-    .fi-graph-group {
-      padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line);
-      background: var(--sunken); display: grid; gap: 8px; align-content: start;
-    }
-    .fi-graph-list { list-style: none; display: grid; gap: 6px; }
-    .fi-graph-list-item {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line);
-      background: var(--surface);
-    }
-    .fi-graph-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-    @keyframes fiGraphFlow {
-      from { stroke-dashoffset: 200; }
-      to { stroke-dashoffset: 0; }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .fi-graph-edge { animation: none; }
-    }
-  `;
-  document.head.appendChild(style);
-}
+// Graph styles live in static/shared/style.css so Forge Custom UI CSP (style-src 'self') never blocks them.
+function ensureStyles() {}
 
 let sharedTooltip = null;
 function getTooltip() {
