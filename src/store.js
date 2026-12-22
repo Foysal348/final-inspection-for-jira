@@ -17,7 +17,7 @@ export const saveState = (issueId, state) => kvs.set(stateKey(issueId), fits(sta
 const revKey = (issueId, rev) => `rev:${issueId}:${rev}`;
 export async function claimRevision(issueId, rev) {
   try {
-    await kvs.set(revKey(issueId, rev), 1, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 1, unit: 'DAYS' } });
+    await kvs.set(revKey(issueId, rev), 1, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 5, unit: 'MINUTES' } });
     return true;
   } catch (e) {
     if (await kvs.get(revKey(issueId, rev)) !== undefined) return false;
@@ -60,7 +60,7 @@ export async function allShipments(max = 500) {
   const found = [];
   let cursor;
   do {
-    let query = kvs.query().where('key', WhereConditions.beginsWith('shipment:')).limit(50);
+    let query = kvs.query().where('key', WhereConditions.beginsWith('shipment:')).limit(100);
     if (cursor) query = query.cursor(cursor);
     const page = await query.getMany();
     found.push(...page.results.map(({ key, value }) => ({ issueId: key.slice('shipment:'.length), state: value })));

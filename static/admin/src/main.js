@@ -3,7 +3,7 @@ import { h } from '../../shared/dom.js';
 import { prepare, samplePhoto } from '../../shared/photo.js';
 
 const app = document.getElementById('app');
-const ui = { spaces: null, projectId: '', workflows: null, busy: '', error: '', made: [], query: '', demoStep: -1 };
+const ui = { spaces: null, projectId: '', workflows: null, busy: '', error: '', made: [], query: '', demoStep: -1, lastMadeKey: null };
 
 async function ask(name, payload) {
   const answer = await invoke(name, payload);
@@ -53,7 +53,11 @@ function spacePicker() {
 }
 
 function steps() {
-  if (!ui.workflows) return null;
+  if (!ui.workflows) {
+    return ui.projectId && !ui.busy
+      ? stepCard(2, 'Choose which step needs a passed inspection', false, true, h('div', {}, button('Retry reading workflow', () => run('Reading the workflow…', loadSteps))))
+      : null;
+  }
   const hasGate = ui.workflows.some((w) => w.transitions.some((t) => t.on));
   if (!ui.workflows.length) return stepCard(2, 'Choose which step needs a passed inspection', false, true, h('p', { class: 'notice' }, 'No editable workflows were found for this space.'));
   return stepCard(2, 'Choose which step needs a passed inspection', hasGate, !hasGate,
@@ -75,6 +79,7 @@ const unblocked = () => ui.workflows.flatMap((w) => w.transitions.filter((t) => 
 
 function demo() {
   if (!ui.workflows) return null;
+  const hasGate = ui.workflows.some((w) => w.transitions.some((t) => t.on));
   const done = ui.made.length >= 5;
   const make = () => run('Creating example shipments…', async () => {
     ui.made = [];
@@ -84,15 +89,16 @@ function demo() {
       ui.busy = `Creating example ${index + 1} of ${demos.length}…`; render();
       const base64 = demos[index].photo ? (await prepare(await samplePhoto())).base64 : undefined;
       const { key } = await ask('demo', { projectId: ui.projectId, index, base64 });
+      ui.lastMadeKey = key;
       ui.made.push({ key, summary: demos[index].summary }); render();
     }
   });
-  return stepCard(3, 'Try it with example shipments', done, !done,
+  return stepCard(3, 'Try it with example shipments', done, hasGate && !done,
     h('p', { class: 'muted' }, 'Adds five tickets to the chosen space: one failed (with a fix ticket), two passed, one half checked and one for you to inspect. Delete them whenever you like.'),
     h('div', {}, button(ui.busy.startsWith('Creating') ? ui.busy : 'Add example shipments', make, { class: ui.made.length ? '' : 'primary' })),
     (ui.demoStep >= 0 || ui.made.length > 0) && h('div', { class: 'demo-segments', 'aria-label': `Created ${ui.made.length} of 5 examples` },
       Array.from({ length: 5 }, (_, i) => h('span', { class: `demo-seg ${i < ui.made.length ? 'done' : i === ui.demoStep ? 'active' : ''}` }))),
-    ui.made.length > 0 && h('ul', { class: 'list' }, ui.made.map((m) => h('li', { class: 'row-new' }, h('div', {}, m.summary), button(`${m.key} ↗`, () => router.open(`/browse/${m.key}`))))),
+    ui.made.length > 0 && h('ul', { class: 'list' }, ui.made.map((m) => h('li', { class: m.key === ui.lastMadeKey ? 'row-new' : '' }, h('div', {}, m.summary), button(`${m.key} ↗`, () => router.open(`/browse/${m.key}`))))),
     ui.made.length > 0 && h('p', { class: 'muted small' }, 'On a ticket, click the Final Inspection app icon under the summary.'));
 }
 
@@ -103,6 +109,7 @@ function render() {
     ui.spaces ? (ui.spaces.length || ui.query ? spacePicker() : h('p', { class: 'notice' }, 'Create a Jira space for your shipments first, then come back here.')) : !ui.busy && h('div', {}, button('Try again', () => run('Loading setup…', loadSpaces))),
     steps(), demo(),
   ].filter(Boolean));
+  ui.lastMadeKey = null;
 }
 
 (async () => {

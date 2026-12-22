@@ -1,5 +1,5 @@
 // Counting for reports and for the Rovo agent. The agent explains these numbers; it never works them out.
-import { gateDecision, inspectedPieces, lastRound, sealsIntact } from './inspection.js';
+import { gateDecision, inspectedPieces, judgeRound, lastRound, sealsIntact } from './inspection.js';
 
 const mapDefects = (round, limit) => (round?.defects ?? []).slice(0, limit).map((d) => ({
   type: d.type,
@@ -24,11 +24,12 @@ export function shipmentReport({ key, summary, state }) {
       piecesToCheck: r.plan.sampleSize,
       piecesChecked: r.inspected ?? inspectedPieces(r),
       limits: Object.fromEntries(Object.entries(r.plan.limits).map(([s, l]) => [s, l.accept])),
-      ...(r.counts && { defectivePieces: r.counts }),
+      defectivePieces: r.counts ?? judgeRound(r).counts,
+      totalDefects: r.defects.length,
       ...(r.fixNote && { fixedBefore: r.fixNote }),
       ...(state.fixes?.[r.no] && { fixTicket: state.fixes[r.no].key }),
       ...(r.removed?.length && { removedDefectsCount: r.removed.length }),
-      ...(r.fast && { checkedTooFast: `${r.inspected} pieces in ${r.fast.seconds} seconds. Reason given: ${r.fast.note}` }),
+      ...(r.fast && { checkedTooFast: { pieces: r.inspected, seconds: r.fast.seconds, reasonGiven: r.fast.note } }),
       defects: mapDefects(r, 25),
     })),
     defects: mapDefects(round, 50),

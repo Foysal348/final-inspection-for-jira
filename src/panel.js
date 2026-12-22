@@ -66,8 +66,12 @@ change('removeDefect', (s, { id }, meta) => rules.removeDefect(s, { id, ...meta 
 change('close', async (s, { paceNote }, meta, issueId) => {
   rules.closeRound(s, { paceNote, ...meta });
   if (rules.lastRound(s).result === 'PASS') return false;
-  await saveState(issueId, s); // the result stands even if Jira refuses the ticket
-  try { await addFixTicket(s, issueId); } catch (e) { console.error('fix ticket', e); }
+  try {
+    await addFixTicket(s, issueId);
+  } catch (e) {
+    console.error('fix ticket', e);
+    await saveState(issueId, s); // the result still stands even if Jira refuses the ticket
+  }
   return true;
 });
 change('createFix', async (s, _, meta, issueId) => {

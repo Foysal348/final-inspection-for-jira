@@ -6,7 +6,7 @@ const app = document.getElementById('app');
 const ui = {
   data: null, busy: false, error: '', photoId: null, draft: null, severity: 'major', type: '', piece: '', form: {},
   prevMeters: {}, prevResult: null, justPinned: false, draftJustOpened: false,
-  lastDefectId: null, lastCartonId: null, spotlightId: null, copiedSeal: false,
+  lastDefectId: null, lastCartonId: null, spotlightId: null, copyTimer: null,
 };
 const bitmaps = new Map();
 const photoLoads = new Map(); // id -> 'loading' | 'error'
@@ -90,7 +90,7 @@ function meters(r, counts) {
     const stateCls = counts[s] >= reject ? 'over' : (accept > 0 && counts[s] === accept ? 'at-limit' : '');
     const fill = h('div', { class: 'fill' });
     fill.style.width = `${prevPct}%`;
-    if (prevPct !== targetPct) requestAnimationFrame(() => { fill.style.width = `${targetPct}%`; });
+    if (prevPct !== targetPct) requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.width = `${targetPct}%`; }));
     const notch = accept > 0 ? (() => {
       const el = h('span', { class: 'notch', title: `AQL accept limit: ${accept}` });
       el.style.left = `${(accept / reject) * 100}%`;
@@ -114,10 +114,13 @@ function cartonsView(r) {
       h('input', {
         type: 'checkbox', checked: c.done, disabled: ui.busy,
         onchange: (e) => {
+          const prev = c.done;
           const done = e.target.checked;
           c.done = done; // optimistic visual feedback
           ui.lastCartonId = c.id;
-          run(() => send('cartonDone', { cartonId: c.id, done }));
+          run(async () => {
+            try { await send('cartonDone', { cartonId: c.id, done }); } catch (err) { c.done = prev; throw err; }
+          });
         },
       }),
       h('span', {}, h('strong', {}, `Carton ${c.id}`), h('span', { class: 'muted small num' }, c.take === 1 ? `Piece ${c.first}` : `Pieces ${c.first}–${c.last}`))))));
@@ -252,8 +255,7 @@ function defectList(r, open) {
         onmouseenter: () => highlightDefect(d.id, true),
         onmouseleave: () => highlightDefect(d.id, false),
         onclick: () => {
-          ui.spotlightId = d.id;
-          if (multi && ui.photoId !== d.photoId) { ui.photoId = d.photoId; ui.draft = null; render(); }
+          if (multi && ui.photoId !== d.photoId) { ui.spotlightId = d.id; ui.photoId = d.photoId; ui.draft = null; render(); }
           else {
             const p = app.querySelector(`.photo .pin[data-defect-id="${CSS.escape(d.id)}"]`);
             if (p) { p.classList.remove('is-spotlight'); void p.offsetWidth; p.classList.add('is-spotlight'); }
@@ -312,19 +314,25 @@ function closedView(r) {
   ui.prevResult = r.result;
   const fix = ui.data.state.fixes?.[r.no];
   const again = (e) => { e.preventDefault(); run(async () => { if (await send('start', { fixNote: ui.form.fix })) ui.form.fix = ''; }); };
-  const copySeal = () => {
-    navigator.clipboard?.writeText(r.seal).catch(() => {});
-    ui.copiedSeal = true;
-    render();
-    setTimeout(() => { ui.copiedSeal = false; render(); }, 1800);
-  };
+  const sealBtn = button(`Seal: ${r.seal.slice(0, 12)}`, () => {
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard.writeText(r.seal).then(() => {
+      clearTimeout(ui.copyTimer);
+      sealBtn.textContent = 'Copied ✓';
+      sealBtn.classList.add('copied');
+      ui.copyTimer = setTimeout(() => {
+        sealBtn.textContent = `Seal: ${r.seal.slice(0, 12)}`;
+        sealBtn.classList.remove('copied');
+      }, 1800);
+    }).catch(() => {});
+  }, { class: 'seal-pill', title: 'Copy full seal hash' });
   return [
     h('div', { class: `verdict ${r.result} ${flipped ? 'verdict-flip' : ''}` },
       h('div', { class: 'verdict-title' }, h('span', { class: `beacon ${passed ? 'pass' : 'fail'}` }), h('h2', {}, passed ? 'Passed: this shipment can leave' : 'Failed: this shipment is blocked')),
       h('p', {}, passed ? `${r.inspected} pieces checked, every limit met.` : `Too many defective pieces: ${overLimit(r, r.counts, r.broken)}.`),
       h('div', { class: 'row small muted' },
         h('span', {}, `Inspection ${r.no}, closed ${new Date(r.closedAt).toLocaleString()}`),
-        button(ui.copiedSeal ? 'Copied ✓' : `Seal: ${r.seal.slice(0, 12)}`, copySeal, { class: `seal-pill ${ui.copiedSeal ? 'copied' : ''}`, title: 'Copy full seal hash' }))),
+        sealBtn)),
     r.fast && h('p', { class: 'notice' }, `Checked quickly: ${r.inspected} pieces in ${duration(r.fast.seconds)}. Inspector's reason: ${r.fast.note}`),
     !passed && h('div', { class: 'row' }, fix
       ? [h('span', {}, 'Fix ticket created:'), button(`${fix.key} ↗`, () => router.open(`/browse/${fix.key}`))]
@@ -367,7 +375,7 @@ function render() {
   ui.draftJustOpened = false;
   ui.lastDefectId = null;
   ui.lastCartonId = null;
-  ui.spotlightId = null;
+  if (bitmaps.has(ui.photoId)) ui.spotlightId = null;
 }
 
 (async () => {

@@ -26,10 +26,10 @@ Open the install link from the Devpost page, pick your Jira site and approve the
 ## 3. Inspect a shipment
 
 1. Open a shipment ticket and click the **Final Inspection** app icon under the summary.
-2. Enter supplier, lot size, number of cartons and AQL limits, then **Start**. The app shows the sample size and which cartons to open.
+2. Enter supplier, lot size, number of cartons and AQL limits, then **Start inspection**. The app shows the sample size and which cartons to open.
 3. For each carton, check the pieces. For a defect, add a photo, click where the defect is, pick its type and severity.
-4. Mark cartons done and press **Close inspection**. The result is PASS or FAIL.
-5. On FAIL a fix ticket is created. After fixing, press **Inspect again**, write what was fixed, and inspect new cartons.
+4. Mark cartons done and press **Close as passed** (or **Close as failed**).
+5. On FAIL a fix ticket is created. After fixing, write what was fixed and press **Inspect again with new cartons**.
 
 ## 4. Ask Rovo
 

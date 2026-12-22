@@ -25,7 +25,7 @@ button {
   border: 1px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 100ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 140ms ease;
 }
-:where(button):hover:not(:disabled) { background: var(--sunken); border-color: var(--field); }
+:where(button:hover:not(:disabled)) { background: var(--sunken); border-color: var(--field); }
 button:active:not(:disabled) { transform: scale(0.97); }
 button:disabled { opacity: .5; cursor: not-allowed; }
 button.primary { background: var(--brand); border-color: transparent; color: var(--onbold); }
@@ -110,9 +110,10 @@ textarea { min-height: 64px; resize: vertical; }
 }
 .carton input[type=checkbox]:checked { background: var(--good); border-color: var(--good); }
 .carton input[type=checkbox]:checked::after {
-  content: ''; width: 5px; height: 9px; border: solid #fff; border-width: 0 2px 2px 0;
-  transform: rotate(45deg) translate(-0.5px, -0.5px); animation: checkPop 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  content: ''; width: 5px; height: 9px; border: solid var(--onbold); border-width: 0 2px 2px 0;
+  transform: rotate(45deg) translate(-0.5px, -0.5px);
 }
+.carton.carton-pop input[type=checkbox]:checked::after { animation: checkPop 200ms cubic-bezier(0.34, 1.56, 0.64, 1); }
 .carton.done { background: var(--goodbg); border-color: color-mix(in srgb, var(--good) 40%, transparent); }
 .carton.carton-pop { animation: tilePop 220ms cubic-bezier(0.22, 1, 0.36, 1); }
 .carton.disabled { opacity: .6; cursor: not-allowed; }
@@ -203,11 +204,11 @@ textarea { min-height: 64px; resize: vertical; }
   transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
 }
 .wizard-step.is-active .step-badge { background: var(--brand); color: var(--onbold); border-color: transparent; }
-.wizard-step.is-done .step-badge { background: var(--good); color: #fff; border-color: transparent; }
+.wizard-step.is-done .step-badge { background: var(--good); color: var(--onbold); border-color: transparent; }
 .demo-segments { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
 .demo-seg { height: 6px; border-radius: 3px; background: var(--line); transition: background-color 200ms ease; }
 .demo-seg.done { background: var(--good); }
-.demo-seg.active { background: var(--brand); animation: shimmer 1.2s ease-in-out infinite; }
+.demo-seg.active { background: linear-gradient(90deg, var(--brand) 25%, var(--focus) 50%, var(--brand) 75%); background-size: 200% 100%; animation: shimmer 1.2s ease-in-out infinite; }
 
 .hidden { display: none; }
 section + section { margin-top: 4px; }
